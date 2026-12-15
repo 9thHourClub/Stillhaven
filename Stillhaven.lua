@@ -14,23 +14,125 @@ local VERSION = "1.3.0"
 local DISCORD_INVITE = "https://discord.gg/M56uzjvAsa"
 local ICON = 4483362458
 
-local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/refs/heads/main/dist/main.lua"))()
+local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
 
-local Window = WindUI:CreateWindow({
+local Window = Fluent:CreateWindow({
 	Title = HUB_NAME,
-	Author = "Stillhaven",
-	Folder = "Stillhaven",
+	SubTitle = "v" .. VERSION,
+	TabWidth = 160,
+	Size = UDim2.fromOffset(580, 460),
+	Acrylic = true,
 	Theme = "Dark",
-	ToggleKey = Enum.KeyCode.K,
+	MinimizeKey = Enum.KeyCode.K,
 })
+
+local idCounter = 0
+local function nextId(prefix)
+	idCounter += 1
+	return prefix .. "_" .. idCounter
+end
+
+local function wrapTab(tab)
+	local api = {}
+
+	function api:Toggle(cfg)
+		local t = tab:AddToggle(nextId("Toggle"), {
+			Title = cfg.Title,
+			Default = cfg.Value or false,
+		})
+		if cfg.Callback then
+			t:OnChanged(function(v)
+				cfg.Callback(v)
+			end)
+		end
+		return {
+			Set = function(_, v) t:SetValue(v) end,
+		}
+	end
+
+	function api:Button(cfg)
+		return tab:AddButton({
+			Title = cfg.Title,
+			Description = cfg.Desc or "",
+			Callback = cfg.Callback,
+		})
+	end
+
+	function api:Dropdown(cfg)
+		local d = tab:AddDropdown(nextId("Dropdown"), {
+			Title = cfg.Title,
+			Values = cfg.Values or {},
+			Multi = false,
+			Default = cfg.Value or 1,
+		})
+		if cfg.Callback then
+			d:OnChanged(function(v)
+				cfg.Callback(v)
+			end)
+		end
+		return {
+			Refresh = function(_, values) d:SetValues(values) end,
+			Select = function(_, val) d:SetValue(val) end,
+		}
+	end
+
+	function api:Slider(cfg)
+		local v = cfg.Value or {}
+		local step = cfg.Step or 1
+		local rounding = 0
+		if step < 1 then
+			rounding = step < 0.1 and 2 or 1
+		end
+		return tab:AddSlider(nextId("Slider"), {
+			Title = cfg.Title,
+			Default = v.Default or v.Min or 0,
+			Min = v.Min or 0,
+			Max = v.Max or 100,
+			Rounding = rounding,
+			Callback = cfg.Callback,
+		})
+	end
+
+	function api:Keybind(cfg)
+		return tab:AddKeybind(nextId("Keybind"), {
+			Title = cfg.Title,
+			Mode = "Toggle",
+			Default = cfg.Value or "P",
+			Callback = cfg.Callback,
+		})
+	end
+
+	function api:Input(cfg)
+		return tab:AddInput(nextId("Input"), {
+			Title = cfg.Title,
+			Default = cfg.Value or "",
+			Placeholder = cfg.Placeholder or "",
+			Numeric = false,
+			Finished = false,
+			Callback = cfg.Callback,
+		})
+	end
+
+	function api:Paragraph(cfg)
+		local p = tab:AddParagraph({
+			Title = cfg.Title or "",
+			Content = cfg.Desc or "",
+		})
+		return {
+			SetTitle = function(_, title) p:SetTitle(title) end,
+		}
+	end
+
+	return api
+end
 
 local TabRefs = {}
 for _, name in ipairs({ "Auto Farm", "Items", "Survivor", "Piggy", "Visuals", "Movement", "Audio", "General", "Info" }) do
-	TabRefs[name] = Window:Tab({ Title = name })
+	TabRefs[name] = wrapTab(Window:AddTab({ Title = name, Icon = "" }))
 end
 
 local function notify(title, content, duration)
-	WindUI:Notify({ Title = title, Content = content, Duration = duration or 3 })
+	Fluent:Notify({ Title = title, Content = content, Duration = duration or 3 })
 end
 
 local function getCharacter()
@@ -1407,13 +1509,31 @@ local function gatherItems()
 	end
 
 	for _, inst in ipairs(workspace:GetDescendants()) do
-		if inst:IsA("BasePart") and not insideContainer(inst) and not isIgnored(inst, piggyFolder) then
-			local info = scanForMesh(inst)
-			local pname = promptNameOf(inst)
-			if (info or pname) and not found[inst] then
-				info = info or { category = "Other" }
-				info.promptName = pname
-				found[inst] = info
+		if inst:IsA("BasePart") and not found[inst] then
+			local hasMesh = inst:IsA("MeshPart") or inst:FindFirstChildOfClass("SpecialMesh") ~= nil
+			local hasPrompt = inst:FindFirstChildOfClass("ProximityPrompt") ~= nil
+			if (hasMesh or hasPrompt) and not insideContainer(inst) and not isIgnored(inst, piggyFolder) then
+				local info
+				if inst:IsA("MeshPart") and inst.MeshId ~= "" then
+					local cat, knownName = classifyMesh(inst.MeshId)
+					if cat then
+						info = { category = cat, meshPart = inst, knownName = knownName }
+					end
+				elseif hasMesh then
+					local sm = inst:FindFirstChildOfClass("SpecialMesh")
+					if sm and sm.MeshId ~= "" then
+						local cat, knownName = classifyMesh(sm.MeshId)
+						if cat then
+							info = { category = cat, meshPart = inst, knownName = knownName }
+						end
+					end
+				end
+				local pname = hasPrompt and promptNameOf(inst) or nil
+				if info or pname then
+					info = info or { category = "Other" }
+					info.promptName = pname
+					found[inst] = info
+				end
 			end
 		end
 	end
@@ -1488,42 +1608,33 @@ local function makeVisual(w)
 end
 
 local function refreshVisuals()
-	local wanted = {}
-
-	for model in pairs(piggyModels()) do
-		local part = findPart(model)
-		if part and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen") then
-			local isDecoy = model.Name == "Decoy"
-			local show
-			if isDecoy then
-				show = visAbility
-			else
-				show = visPiggy and hasEnemyValue(model)
-			end
-
-			if show then
-				wanted[model] = {
-					part = part,
-					target = model,
-					text = isDecoy and "Decoy" or "Infected",
-					color = isDecoy and CATEGORY_COLORS.Ability or CATEGORY_COLORS.Piggy,
-					hl = true,
-					label = true,
-				}
-			end
+	if not (visPiggy or visAbility or visSurvivor or visTraps or visTrapNames or visObjects or visNames) then
+		for key in pairs(visuals) do
+			destroyVisual(key)
 		end
+		return
 	end
 
-	if visAbility then
-		for _, inst in ipairs(workspace:GetDescendants()) do
-			if inst:IsA("Model") and inst.Name == "TrickOrTreat" and not wanted[inst] then
-				local part = findPart(inst)
-				if part then
-					wanted[inst] = {
+	local wanted = {}
+
+	if visAbility or visPiggy then
+		for model in pairs(piggyModels()) do
+			local part = findPart(model)
+			if part and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen") then
+				local isDecoy = model.Name == "Decoy"
+				local show
+				if isDecoy then
+					show = visAbility
+				else
+					show = visPiggy and hasEnemyValue(model)
+				end
+
+				if show then
+					wanted[model] = {
 						part = part,
-						target = inst,
-						text = "TrickOrTreat",
-						color = CATEGORY_COLORS.Ability,
+						target = model,
+						text = isDecoy and "Decoy" or "Infected",
+						color = isDecoy and CATEGORY_COLORS.Ability or CATEGORY_COLORS.Piggy,
 						hl = true,
 						label = true,
 					}
@@ -1563,26 +1674,52 @@ local function refreshVisuals()
 				end
 			end
 		end
+	end
 
-		if visPiggy then
-			for _, inst in ipairs(workspace:GetDescendants()) do
-				if inst:IsA("BoolValue") and inst.Name == "Enemy" then
-					local model = inst:FindFirstAncestorOfClass("Model")
-					if model and model ~= player.Character and not wanted[model]
-						and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen")
-						and model.Name ~= "Decoy" then
-						local part = findPart(model)
-						if part then
-							wanted[model] = {
-								part = part,
-								target = model,
-								text = "Infected",
-								color = CATEGORY_COLORS.Piggy,
-								hl = true,
-								label = true,
-							}
-						end
+	if visAbility or visPiggy or visTraps or visTrapNames then
+		local scanTraps = visTraps or visTrapNames
+		for _, inst in ipairs(workspace:GetDescendants()) do
+			if visAbility and inst:IsA("Model") and inst.Name == "TrickOrTreat" and not wanted[inst] then
+				local part = findPart(inst)
+				if part then
+					wanted[inst] = {
+						part = part,
+						target = inst,
+						text = "TrickOrTreat",
+						color = CATEGORY_COLORS.Ability,
+						hl = true,
+						label = true,
+					}
+				end
+			elseif visPiggy and inst:IsA("BoolValue") and inst.Name == "Enemy" then
+				local model = inst:FindFirstAncestorOfClass("Model")
+				if model and model ~= player.Character and not wanted[model]
+					and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen")
+					and model.Name ~= "Decoy" then
+					local part = findPart(model)
+					if part then
+						wanted[model] = {
+							part = part,
+							target = model,
+							text = "Infected",
+							color = CATEGORY_COLORS.Piggy,
+							hl = true,
+							label = true,
+						}
 					end
+				end
+			elseif scanTraps and TRAP_NAMES[inst.Name] and (inst:IsA("Model") or inst:IsA("BasePart"))
+				and not (player.Character and inst:IsDescendantOf(player.Character)) then
+				local part = findPart(inst)
+				if part then
+					wanted[inst] = {
+						part = part,
+						target = inst,
+						text = inst.Name,
+						color = TRAP_COLOR,
+						hl = visTraps,
+						label = visTrapNames,
+					}
 				end
 			end
 		end
@@ -1600,25 +1737,6 @@ local function refreshVisuals()
 						color = CATEGORY_COLORS[info.category] or CATEGORY_COLORS.Other,
 						hl = visObjects,
 						label = visNames,
-					}
-				end
-			end
-		end
-	end
-
-	if visTraps or visTrapNames then
-		for _, inst in ipairs(workspace:GetDescendants()) do
-			if TRAP_NAMES[inst.Name] and (inst:IsA("Model") or inst:IsA("BasePart"))
-				and not (player.Character and inst:IsDescendantOf(player.Character)) then
-				local part = findPart(inst)
-				if part then
-					wanted[inst] = {
-						part = part,
-						target = inst,
-						text = inst.Name,
-						color = TRAP_COLOR,
-						hl = visTraps,
-						label = visTrapNames,
 					}
 				end
 			end
@@ -1647,7 +1765,7 @@ end
 task.spawn(function()
 	while true do
 		pcall(refreshVisuals)
-		task.wait(0.5)
+		task.wait(1)
 	end
 end)
 
@@ -1837,20 +1955,13 @@ end
 
 local function survivorModels()
 	local out = {}
-	local piggyFolder = workspace:FindFirstChild("PiggyNPC")
-	for _, inst in ipairs(workspace:GetDescendants()) do
-		if inst:IsA("Humanoid") and inst.Health > 0 then
-			local model = inst.Parent
-			if model and model:IsA("Model")
-				and model ~= player.Character
-				and model:FindFirstChild("HumanoidRootPart")
-				and not model:FindFirstAncestorOfClass("Folder")
-				and not insideIgnoredFolder(model)
-				and not (piggyFolder and model:IsDescendantOf(piggyFolder)) then
-				local plr = Players:GetPlayerFromCharacter(model)
-				if not (plr and isPlayerPiggy(plr)) then
-					out[model] = inst
-				end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player and not isPlayerPiggy(plr) then
+			local model = plr.Character
+			local hum = model and model:FindFirstChildOfClass("Humanoid")
+			local root = model and model:FindFirstChild("HumanoidRootPart")
+			if hum and hum.Health > 0 and root then
+				out[model] = hum
 			end
 		end
 	end
@@ -3070,5 +3181,7 @@ notify(
 	10
 )
 notify(HUB_NAME, "Loaded successfully.")
+
+Window:SelectTab(1)
 
 end
