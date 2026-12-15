@@ -10,7 +10,7 @@ local camera = workspace.CurrentCamera
 local mouse = player:GetMouse()
 
 local HUB_NAME = "Stillhaven"
-local VERSION = "1.3.0"
+local VERSION = "1.0.0"
 local DISCORD_INVITE = "https://discord.gg/M56uzjvAsa"
 local ICON = 4483362458
 
@@ -480,19 +480,6 @@ task.spawn(function()
 	end
 end)
 
-local function describe(label, obj)
-	if not obj then return label .. ": NOT FOUND" end
-	local btn = resolveClickable(obj)
-	local hidden = hiddenBy(btn)
-	local text = label .. ": " .. (hidden and ("hidden by " .. hidden) or "visible")
-
-	if btn:IsA("GuiObject") then
-		local center = btn.AbsolutePosition + btn.AbsoluteSize / 2
-		text ..= string.format(" (pos %d,%d)", center.X, center.Y)
-	end
-	return text
-end
-
 
 
 FarmTab:Toggle({
@@ -526,47 +513,6 @@ FarmTab:Toggle({
 	Title = "Press Hidden Buttons",
 	Value = false,
 	Callback = function(v) ignoreVisibility = v end,
-})
-
-
-
-FarmTab:Button({
-	Title = "Press Play",
-	Callback = function()
-		local menu = findMenu()
-		local play = menu and findPlay(menu)
-		if play then pressButton(play) else notify("Auto Farm", "Play button not found.") end
-	end,
-})
-
-FarmTab:Button({
-	Title = "Press Skip",
-	Callback = function()
-		local menu = findMenu()
-		local skip = menu and findSkip(menu)
-		if skip then pressButton(skip) else notify("Auto Farm", "Skip button not found.") end
-	end,
-})
-
-FarmTab:Button({
-	Title = "Run Diagnostics",
-	Callback = function()
-		local menu = findMenu()
-		local lines = {
-			"firesignal: " .. tostring(typeof(firesignal) == "function")
-				.. " | getconnections: " .. tostring(typeof(getconnections) == "function")
-				.. " | VIM: " .. tostring(VIM ~= nil),
-		}
-		if not menu then
-			table.insert(lines, "MainMenu: NOT FOUND")
-		else
-			table.insert(lines, describe("Play", findPlay(menu)))
-			table.insert(lines, describe("Skip", findSkip(menu)))
-		end
-		local text = table.concat(lines, "\n")
-		print("[" .. HUB_NAME .. " diagnostics]\n" .. text)
-		notify("Diagnostics", text, 12)
-	end,
 })
 
 
@@ -1197,6 +1143,7 @@ local CATEGORY_COLORS = {
 	Piggy = Color3.fromRGB(255, 90, 90),
 	Ability = Color3.fromRGB(80, 160, 255),
 	Survivor = Color3.fromRGB(90, 255, 120),
+	Bots = Color3.fromRGB(255, 145, 0),
 }
 
 local TRAP_NAMES = {
@@ -1265,6 +1212,8 @@ TabRefs["Survivor"]:Toggle({
 local visPiggy = false
 local visAbility = false
 local visSurvivor = false
+local visFriendlyNpcs = false
+local visBots = false
 local visTraps = false
 local visTrapNames = false
 local visObjects = false
@@ -1272,93 +1221,6 @@ local visNames = false
 local visFilter = "All"
 
 local visuals = {}
-local avatarCache = {}
-local avatarFetching = {}
-
-local BODY_PART_PROPS = { "Head", "Torso", "LeftArm", "RightArm", "LeftLeg", "RightLeg" }
-local BODY_SCALE_PROPS = { "BodyTypeScale", "ProportionScale", "HeightScale", "WidthScale", "DepthScale", "HeadScale" }
-
-local function fetchAvatarDescription(userId)
-	if avatarCache[userId] or avatarFetching[userId] then return end
-	avatarFetching[userId] = true
-	task.spawn(function()
-		local ok, desc = pcall(function()
-			return Players:GetHumanoidDescriptionFromUserId(userId)
-		end)
-		if ok and desc then
-			avatarCache[userId] = desc
-		end
-		avatarFetching[userId] = nil
-	end)
-end
-
-local function matchesPlayerAvatar(plr, model, hum)
-	local expected = avatarCache[plr.UserId]
-	if not expected then
-		fetchAvatarDescription(plr.UserId)
-		return nil
-	end
-
-	local ok, current = pcall(function()
-		return hum:GetAppliedDescription()
-	end)
-	if not ok or not current then
-		return false
-	end
-
-	for _, prop in ipairs(BODY_PART_PROPS) do
-		if expected[prop] ~= current[prop] then
-			return false
-		end
-	end
-
-	for _, prop in ipairs(BODY_SCALE_PROPS) do
-		if math.abs((expected[prop] or 0) - (current[prop] or 0)) > 0.05 then
-			return false
-		end
-	end
-
-	local okExp, expAcc = pcall(function() return expected:GetAccessories(true) end)
-	local okCur, curAcc = pcall(function() return current:GetAccessories(true) end)
-	if not okExp or not okCur then
-		return false
-	end
-
-	local expCounts = {}
-	for _, acc in ipairs(expAcc) do
-		local id = acc.AssetId
-		expCounts[id] = (expCounts[id] or 0) + 1
-	end
-
-	local curCounts = {}
-	for _, acc in ipairs(curAcc) do
-		local id = acc.AssetId
-		curCounts[id] = (curCounts[id] or 0) + 1
-	end
-
-	for id, count in pairs(expCounts) do
-		if curCounts[id] ~= count then
-			return false
-		end
-	end
-	for id, count in pairs(curCounts) do
-		if expCounts[id] ~= count then
-			return false
-		end
-	end
-
-	local modelAccCount = 0
-	for _, child in ipairs(model:GetChildren()) do
-		if child:IsA("Accessory") then
-			modelAccCount += 1
-		end
-	end
-	if modelAccCount ~= #expAcc then
-		return false
-	end
-
-	return true
-end
 
 local function isNumeric(name)
 	return string.match(name, "^%-?%d+$") ~= nil
@@ -1605,6 +1467,15 @@ end
 local trackedTrickOrTreat = setmetatable({}, { __mode = "k" })
 local trackedEnemies = setmetatable({}, { __mode = "k" })
 local trackedTraps = setmetatable({}, { __mode = "k" })
+local trackedOutpostBots = setmetatable({}, { __mode = "k" })
+local trackedFriendlyNpcs = setmetatable({}, { __mode = "k" })
+
+local function isFriendlyNpcModel(model)
+	if not (model and model:IsA("Model")) then return false end
+	if not model:FindFirstChild("NPCScript", true) then return false end
+	local toolReq = model:FindFirstChild("ToolRequired", true)
+	return toolReq ~= nil and toolReq:IsA("StringValue")
+end
 
 local function trackInstance(inst)
 	if inst:IsA("Model") and inst.Name == "TrickOrTreat" then
@@ -1613,6 +1484,16 @@ local function trackInstance(inst)
 		local model = inst:FindFirstAncestorOfClass("Model")
 		if model then
 			trackedEnemies[model] = inst
+		end
+	elseif inst.Name == "NPCScript" or (inst:IsA("StringValue") and inst.Name == "ToolRequired") then
+		local model = inst:FindFirstAncestorOfClass("Model")
+		if model and isFriendlyNpcModel(model) then
+			trackedFriendlyNpcs[model] = true
+		end
+	elseif (inst:IsA("Humanoid") or inst:IsA("AnimationController")) and inst.Parent and inst.Parent:IsA("Model") then
+		local model = inst.Parent
+		if model.Parent and model.Parent:IsA("Folder") and model:FindFirstAncestor("Outpost") then
+			trackedOutpostBots[model] = true
 		end
 	elseif TRAP_NAMES[inst.Name] and (inst:IsA("Model") or inst:IsA("BasePart")) then
 		trackedTraps[inst] = true
@@ -1628,7 +1509,7 @@ workspace.DescendantAdded:Connect(function(inst)
 end)
 
 local function refreshVisuals()
-	if not (visPiggy or visAbility or visSurvivor or visTraps or visTrapNames or visObjects or visNames) then
+	if not (visPiggy or visAbility or visSurvivor or visFriendlyNpcs or visBots or visTraps or visTrapNames or visObjects or visNames) then
 		for key in pairs(visuals) do
 			destroyVisual(key)
 		end
@@ -1730,6 +1611,48 @@ local function refreshVisuals()
 						target = model,
 						text = "Infected",
 						color = CATEGORY_COLORS.Piggy,
+						hl = true,
+						label = true,
+					}
+				end
+			end
+		end
+	end
+
+	if visFriendlyNpcs then
+		for model in pairs(trackedFriendlyNpcs) do
+			if not model.Parent or not isFriendlyNpcModel(model) then
+				trackedFriendlyNpcs[model] = nil
+			elseif model ~= player.Character and not wanted[model]
+				and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen") then
+				local part = findPart(model)
+				if part then
+					wanted[model] = {
+						part = part,
+						target = model,
+						text = "Friendly NPC",
+						color = CATEGORY_COLORS.Survivor,
+						hl = true,
+						label = true,
+					}
+				end
+			end
+		end
+	end
+
+	if visBots then
+		for model in pairs(trackedOutpostBots) do
+			if not model.Parent or not model:FindFirstAncestor("Outpost") then
+				trackedOutpostBots[model] = nil
+			elseif model ~= player.Character and not wanted[model]
+				and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen") then
+				local part = findPart(model)
+				if part then
+					wanted[model] = {
+						part = part,
+						target = model,
+						text = "Bot",
+						color = CATEGORY_COLORS.Bots,
 						hl = true,
 						label = true,
 					}
@@ -1872,6 +1795,12 @@ VisualsTab:Toggle({
 })
 
 VisualsTab:Toggle({
+	Title = "Highlight Bots",
+	Value = false,
+	Callback = function(v) visBots = v end,
+})
+
+VisualsTab:Toggle({
 	Title = "Ability ESP",
 	Value = false,
 	Callback = function(v) visAbility = v end,
@@ -1890,6 +1819,12 @@ VisualsTab:Toggle({
 			end
 		end
 	end,
+})
+
+VisualsTab:Toggle({
+	Title = "Highlight Friendly NPCs",
+	Value = false,
+	Callback = function(v) visFriendlyNpcs = v end,
 })
 
 VisualsTab:Toggle({
@@ -3049,6 +2984,82 @@ do
 				)
 			end
 		end
+		local function hasWeaponType()
+			local hasGun = false
+			local hasCrossbow = false
+			local char = player.Character
+			local backpack = player:FindFirstChildOfClass("Backpack")
+			for _, c in ipairs({ char, backpack }) do
+				if c then
+					for _, child in ipairs(c:GetChildren()) do
+						if not child:IsA("Humanoid") then
+							local lower = string.lower(child.Name)
+							if string.find(lower, "crossbow", 1, true) then
+								hasCrossbow = true
+							elseif string.find(lower, "gun", 1, true) then
+								hasGun = true
+							end
+						end
+					end
+				end
+			end
+			return hasGun, hasCrossbow
+		end
+
+		local function collectAmmo()
+			local hasGun, hasCrossbow = hasWeaponType()
+			if not hasGun and not hasCrossbow then
+				notify("Items", "You need a Gun or Crossbow in your inventory.")
+				return
+			end
+
+			local targets = {}
+			local seen = {}
+			for _, e in ipairs(collectItemEntries()) do
+				local text = string.lower(e.name .. " " .. e.rawName)
+				local isAmmo = hasGun and (e.category == "Ammo" or string.find(text, "ammo", 1, true) ~= nil)
+				local isCarrot = hasCrossbow and (string.find(text, "carrot", 1, true) ~= nil or string.find(text, "carro", 1, true) ~= nil)
+				if (isAmmo or isCarrot) and promptOf(e.root) then
+					seen[e.root] = true
+					table.insert(targets, e)
+				end
+			end
+
+			for root, info in pairs(gatherItems()) do
+				if not seen[root] then
+					local name = itemLabel(root, info)
+					local text = string.lower(name .. " " .. root.Name)
+					local isAmmo = hasGun and (info.category == "Ammo" or string.find(text, "ammo", 1, true) ~= nil)
+					local isCarrot = hasCrossbow and (string.find(text, "carrot", 1, true) ~= nil or string.find(text, "carro", 1, true) ~= nil)
+					local part = getRootPart(root) or info.meshPart
+					if (isAmmo or isCarrot) and part and promptOf(root) then
+						table.insert(targets, {
+							root = root,
+							part = part,
+							rawName = root.Name,
+							name = name,
+							category = info.category,
+						})
+					end
+				end
+			end
+
+			if #targets == 0 then
+				notify("Items", hasCrossbow and not hasGun and "No carrots found on the map." or "No ammo found on the map.")
+				return
+			end
+
+			local collected = 0
+			for _, entry in ipairs(targets) do
+				if entry.root.Parent and promptOf(entry.root) then
+					if pickUpCore(entry) then
+						collected += 1
+					end
+				end
+			end
+			notify("Items", "Collected " .. collected .. " " .. (hasCrossbow and not hasGun and "carrot(s)." or "ammo/carrot(s)."))
+		end
+
 		I.buildOptions = buildOptions
 		I.refreshList = refreshList
 		I.currentEntry = currentEntry
@@ -3056,6 +3067,7 @@ do
 		I.useItemFully = useItemFully
 		I.withNoclip = withNoclip
 		I.runAutoUsePass = runAutoUsePass
+		I.collectAmmo = collectAmmo
 	end
 
 	local initialOptions = I.buildOptions()
@@ -3100,6 +3112,18 @@ do
 					local _, msg = I.pickUpCore(entry)
 					notify("Items", msg)
 				end)
+				busy = false
+			end)
+		end,
+	})
+
+	ItemsTab:Button({
+		Title = "Collect Ammo",
+		Callback = function()
+			if busy then notify("Items", "Still working, please wait."); return end
+			busy = true
+			task.spawn(function()
+				I.withNoclip(I.collectAmmo)
 				busy = false
 			end)
 		end,
@@ -3180,18 +3204,14 @@ local InfoTab = TabRefs["Info"]
 
 InfoTab:Paragraph({
 	Title = "Thanks for using " .. HUB_NAME .. "!",
-	Desc = "We appreciate you being here. Your feedback helps us make the hub better, so share your ideas in our Discord.",
+	Desc = "Version: v" .. VERSION .. "\nStatus: Official Release (Fluent UI)\nControls: Press K to toggle the menu | Press P to toggle Fly\n\nShare feedback or bug reports in our Discord.",
 })
-
-InfoTab:Paragraph({ Title = "Version: " .. VERSION })
-InfoTab:Paragraph({ Title = "Status: Work in progress. Expect bugs. May not work in Book 2." })
-InfoTab:Paragraph({ Title = "Toggle the menu anytime with K" })
 
 
 
 InfoTab:Paragraph({
-	Title = "Version " .. VERSION,
-	Desc = "Updated Piggy detection to use Enemy BoolValue, replaced Decoy ESP with Ability ESP (Decoy + TrickOrTreat), converted Delete Traps to a toggle, added Anti-AFK and Reset Character to General, and removed Coming Soon.",
+	Title = "Release v" .. VERSION,
+	Desc = "Full Piggy hub featuring Auto Farm, Item automation & Collect Ammo, Survivor tools, Piggy role & combat utilities, ESP & Lighting visuals (Infected, Survivors, Friendly NPCs, Outpost Bots, Abilities, Traps, Items), Movement, Audio player, and General QoL.",
 })
 
 
@@ -3208,12 +3228,7 @@ InfoTab:Button({
 	end,
 })
 
-notify(
-	"WIP Warning",
-	"This script is still a work in progress and may be buggy. It may not work in Book 2.",
-	10
-)
-notify(HUB_NAME, "Loaded successfully.")
+notify(HUB_NAME, "v" .. VERSION .. " loaded successfully.")
 
 Window:SelectTab(1)
 
