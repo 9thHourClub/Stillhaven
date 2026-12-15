@@ -1528,7 +1528,7 @@ local function refreshVisuals()
 		for _, inst in ipairs(workspace:GetDescendants()) do
 			if inst:IsA("Humanoid") then
 				local model = inst.Parent
-				if model and model:IsA("Model") and model ~= player.Character and not wanted[model] and not model:FindFirstAncestorOfClass("Folder") then
+				if model and model:IsA("Model") and model ~= player.Character and not wanted[model] and not model:FindFirstAncestorOfClass("Folder") and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen") then
 					local part = findPart(model)
 					if part then
 						local plr = Players:GetPlayerFromCharacter(model)
