@@ -21,7 +21,7 @@ local Window = Fluent:CreateWindow({
 	SubTitle = "v" .. VERSION,
 	TabWidth = 160,
 	Size = UDim2.fromOffset(580, 460),
-	Acrylic = true,
+	Acrylic = false,
 	Theme = "Dark",
 	MinimizeKey = Enum.KeyCode.K,
 })
@@ -210,12 +210,9 @@ local function removeAllKillBricks()
 	return removed
 end
 
-task.spawn(function()
-	while true do
-		if deleteKillBricks then
-			pcall(removeAllKillBricks)
-		end
-		task.wait(1)
+workspace.DescendantAdded:Connect(function(inst)
+	if deleteKillBricks and isKillBrick(inst) then
+		pcall(function() inst:Destroy() end)
 	end
 end)
 
@@ -1246,12 +1243,10 @@ local function removeAllTraps()
 	return removed
 end
 
-task.spawn(function()
-	while true do
-		if deleteTraps then
-			pcall(removeAllTraps)
-		end
-		task.wait(1)
+workspace.DescendantAdded:Connect(function(inst)
+	if deleteTraps and TRAP_NAMES[inst.Name] and (inst:IsA("Model") or inst:IsA("BasePart"))
+		and not (player.Character and inst:IsDescendantOf(player.Character)) then
+		pcall(function() inst:Destroy() end)
 	end
 end)
 
@@ -1607,6 +1602,31 @@ local function makeVisual(w)
 	return v
 end
 
+local trackedTrickOrTreat = setmetatable({}, { __mode = "k" })
+local trackedEnemies = setmetatable({}, { __mode = "k" })
+local trackedTraps = setmetatable({}, { __mode = "k" })
+
+local function trackInstance(inst)
+	if inst:IsA("Model") and inst.Name == "TrickOrTreat" then
+		trackedTrickOrTreat[inst] = true
+	elseif inst:IsA("BoolValue") and inst.Name == "Enemy" then
+		local model = inst:FindFirstAncestorOfClass("Model")
+		if model then
+			trackedEnemies[model] = inst
+		end
+	elseif TRAP_NAMES[inst.Name] and (inst:IsA("Model") or inst:IsA("BasePart")) then
+		trackedTraps[inst] = true
+	end
+end
+
+for _, inst in ipairs(workspace:GetDescendants()) do
+	trackInstance(inst)
+end
+
+workspace.DescendantAdded:Connect(function(inst)
+	trackInstance(inst)
+end)
+
 local function refreshVisuals()
 	if not (visPiggy or visAbility or visSurvivor or visTraps or visTrapNames or visObjects or visNames) then
 		for key in pairs(visuals) do
@@ -1676,10 +1696,11 @@ local function refreshVisuals()
 		end
 	end
 
-	if visAbility or visPiggy or visTraps or visTrapNames then
-		local scanTraps = visTraps or visTrapNames
-		for _, inst in ipairs(workspace:GetDescendants()) do
-			if visAbility and inst:IsA("Model") and inst.Name == "TrickOrTreat" and not wanted[inst] then
+	if visAbility then
+		for inst in pairs(trackedTrickOrTreat) do
+			if not inst.Parent then
+				trackedTrickOrTreat[inst] = nil
+			elseif not wanted[inst] then
 				local part = findPart(inst)
 				if part then
 					wanted[inst] = {
@@ -1691,25 +1712,37 @@ local function refreshVisuals()
 						label = true,
 					}
 				end
-			elseif visPiggy and inst:IsA("BoolValue") and inst.Name == "Enemy" then
-				local model = inst:FindFirstAncestorOfClass("Model")
-				if model and model ~= player.Character and not wanted[model]
-					and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen")
-					and model.Name ~= "Decoy" then
-					local part = findPart(model)
-					if part then
-						wanted[model] = {
-							part = part,
-							target = model,
-							text = "Infected",
-							color = CATEGORY_COLORS.Piggy,
-							hl = true,
-							label = true,
-						}
-					end
+			end
+		end
+	end
+
+	if visPiggy then
+		for model, enemyVal in pairs(trackedEnemies) do
+			if not model.Parent or not enemyVal.Parent or not enemyVal:IsDescendantOf(model) then
+				trackedEnemies[model] = nil
+			elseif model ~= player.Character and not wanted[model]
+				and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen")
+				and model.Name ~= "Decoy" then
+				local part = findPart(model)
+				if part then
+					wanted[model] = {
+						part = part,
+						target = model,
+						text = "Infected",
+						color = CATEGORY_COLORS.Piggy,
+						hl = true,
+						label = true,
+					}
 				end
-			elseif scanTraps and TRAP_NAMES[inst.Name] and (inst:IsA("Model") or inst:IsA("BasePart"))
-				and not (player.Character and inst:IsDescendantOf(player.Character)) then
+			end
+		end
+	end
+
+	if visTraps or visTrapNames then
+		for inst in pairs(trackedTraps) do
+			if not inst.Parent then
+				trackedTraps[inst] = nil
+			elseif not (player.Character and inst:IsDescendantOf(player.Character)) then
 				local part = findPart(inst)
 				if part then
 					wanted[inst] = {
@@ -3132,9 +3165,9 @@ do
 	task.spawn(function()
 		while true do
 			if not busy then
-				pcall(refreshList, false)
+				pcall(I.refreshList, false)
 			end
-			task.wait(3)
+			task.wait(10)
 		end
 	end)
 end
