@@ -40,10 +40,17 @@ local function getCharacter()
 	return char, hum, root
 end
 
+local function hasEnemyValue(inst)
+	if not inst then return false end
+	local enemy = inst:FindFirstChild("Enemy", true)
+	return enemy ~= nil and enemy:IsA("BoolValue")
+end
+
 local function isPlayerPiggy(plr)
 	if not plr then return false end
-	local enemy = plr:FindFirstChild("Enemy", true)
-	return enemy ~= nil and enemy:IsA("BoolValue") and enemy.Value == true
+	if hasEnemyValue(plr) then return true end
+	if plr.Character and hasEnemyValue(plr.Character) then return true end
+	return false
 end
 
 do
@@ -1360,8 +1367,9 @@ end
 local function isIgnored(inst, piggyFolder)
 	if piggyFolder and inst:IsDescendantOf(piggyFolder) then return true end
 	if insideIgnoredFolder(inst) then return true end
+	if hasEnemyValue(inst) then return true end
 	local model = inst:FindFirstAncestorOfClass("Model")
-	if model and Players:GetPlayerFromCharacter(model) then return true end
+	if model and (Players:GetPlayerFromCharacter(model) or hasEnemyValue(model)) then return true end
 	return false
 end
 
@@ -1484,13 +1492,13 @@ local function refreshVisuals()
 
 	for model in pairs(piggyModels()) do
 		local part = findPart(model)
-		if part then
+		if part and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen") then
 			local isDecoy = model.Name == "Decoy"
 			local show
 			if isDecoy then
 				show = visAbility
 			else
-				show = visPiggy
+				show = visPiggy and hasEnemyValue(model)
 			end
 
 			if show then
@@ -1525,20 +1533,13 @@ local function refreshVisuals()
 	end
 
 	if visSurvivor or visPiggy then
-		for _, inst in ipairs(workspace:GetDescendants()) do
-			if inst:IsA("Humanoid") then
-				local model = inst.Parent
-				if model and model:IsA("Model") and model ~= player.Character and not wanted[model] and not model:FindFirstAncestorOfClass("Folder") and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen") then
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= player and plr.Character then
+				local model = plr.Character
+				if model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen") and not wanted[model] then
 					local part = findPart(model)
 					if part then
-						local plr = Players:GetPlayerFromCharacter(model)
-						local isPiggyPlayer
-						if plr then
-							isPiggyPlayer = isPlayerPiggy(plr)
-						else
-							isPiggyPlayer = true
-						end
-
+						local isPiggyPlayer = isPlayerPiggy(plr)
 						if not isPiggyPlayer and visSurvivor then
 							wanted[model] = {
 								part = part,
@@ -1549,6 +1550,29 @@ local function refreshVisuals()
 								label = true,
 							}
 						elseif isPiggyPlayer and visPiggy then
+							wanted[model] = {
+								part = part,
+								target = model,
+								text = "Infected",
+								color = CATEGORY_COLORS.Piggy,
+								hl = true,
+								label = true,
+							}
+						end
+					end
+				end
+			end
+		end
+
+		if visPiggy then
+			for _, inst in ipairs(workspace:GetDescendants()) do
+				if inst:IsA("BoolValue") and inst.Name == "Enemy" then
+					local model = inst:FindFirstAncestorOfClass("Model")
+					if model and model ~= player.Character and not wanted[model]
+						and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen")
+						and model.Name ~= "Decoy" then
+						local part = findPart(model)
+						if part then
 							wanted[model] = {
 								part = part,
 								target = model,
@@ -1609,7 +1633,9 @@ local function refreshVisuals()
 
 	for key, w in pairs(wanted) do
 		local v = visuals[key]
-		local same = v and v.text == w.text and v.hl == w.hl and v.label == w.label
+		local hlOk = not w.hl or (v and v.highlight and v.highlight.Parent ~= nil)
+		local bbOk = not w.label or (v and v.billboard and v.billboard.Parent ~= nil)
+		local same = v and hlOk and bbOk and v.text == w.text and v.hl == w.hl and v.label == w.label
 			and v.target == w.target and v.part == w.part
 		if not same then
 			destroyVisual(key)
@@ -1621,7 +1647,7 @@ end
 task.spawn(function()
 	while true do
 		pcall(refreshVisuals)
-		task.wait(1)
+		task.wait(0.5)
 	end
 end)
 
