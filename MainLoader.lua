@@ -4,6 +4,7 @@ local RunService = game:GetService("RunService")
 local GuiService = game:GetService("GuiService")
 local SoundService = game:GetService("SoundService")
 local Lighting = game:GetService("Lighting")
+local ProximityPromptService = game:GetService("ProximityPromptService")
 
 local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera
@@ -127,7 +128,7 @@ local function wrapTab(tab)
 end
 
 local TabRefs = {}
-for _, name in ipairs({ "Auto Farm", "Items", "Survivor", "Piggy", "Visuals", "Movement", "Audio", "General", "Info" }) do
+for _, name in ipairs({ "Auto Farm", "Items", "Survivor", "Piggy", "Self Play", "Visuals", "Movement", "Audio", "Misc", "Info" }) do
 	TabRefs[name] = wrapTab(Window:AddTab({ Title = name, Icon = "" }))
 end
 
@@ -155,11 +156,117 @@ local function isPlayerPiggy(plr)
 	return false
 end
 
+local MAP_NAMES = {
+
+	House = true,
+	Station = true,
+	Gallery = true,
+	Forest = true,
+	School = true,
+	Hospital = true,
+	Metro = true,
+	Carnival = true,
+	City = true,
+	Mall = true,
+	Outpost = true,
+	Plant = true,
+
+	Alleys = true,
+	Store = true,
+	Refinery = true,
+	["Safe Place"] = true,
+	Sewers = true,
+	Factory = true,
+	Port = true,
+	Ship = true,
+	Docks = true,
+	Temple = true,
+	Camp = true,
+	Lab = true,
+
+	Heist = true,
+	Distraction = true,
+	Breakout = true,
+	Mansion = true,
+	["Winter Holiday"] = true,
+	["Distorted Holiday"] = true,
+	["Holiday Spirit"] = true,
+}
+
+
+local currentMap = nil
+local mapChangedCallbacks = {}
+local watchedMapContainers = setmetatable({}, { __mode = "k" })
+local MAP_CONTAINERS = { LoadedMap = true, GameFolder = true }
+
+local function findMapIn(container)
+	for _, c in ipairs(container:GetChildren()) do
+		if MAP_NAMES[c.Name] and (c:IsA("Model") or c:IsA("Folder")) then
+			return c
+		end
+	end
+	return nil
+end
+
+local function scanForMap()
+	local found = findMapIn(workspace)
+	if found then return found end
+	for name in pairs(MAP_CONTAINERS) do
+		local container = workspace:FindFirstChild(name)
+		if container then
+			found = findMapIn(container)
+			if found then return found end
+		end
+	end
+	return nil
+end
+
+local refreshMap
+
+local function watchMapContainer(container)
+	if watchedMapContainers[container] then return end
+	watchedMapContainers[container] = true
+	container.ChildAdded:Connect(function() task.defer(refreshMap) end)
+	container.ChildRemoved:Connect(function() task.defer(refreshMap) end)
+end
+
+refreshMap = function()
+	local found = scanForMap()
+	if found == currentMap then return end
+	currentMap = found
+	for _, cb in ipairs(mapChangedCallbacks) do
+		task.spawn(cb, found)
+	end
+end
+
+watchMapContainer(workspace)
+for name in pairs(MAP_CONTAINERS) do
+	local container = workspace:FindFirstChild(name)
+	if container then watchMapContainer(container) end
+end
+workspace.ChildAdded:Connect(function(c)
+	if MAP_CONTAINERS[c.Name] then
+		watchMapContainer(c)
+		task.defer(refreshMap)
+	end
+end)
+currentMap = scanForMap()
+
 do
 
-local GeneralTab = TabRefs["General"]
+local MiscTab = TabRefs["Misc"]
 
 local deleteKillBricks = false
+local killBrickToggle
+local KILLBRICK_MAP = "House"
+
+local function killBricksSupported()
+	return currentMap ~= nil and currentMap.Name == KILLBRICK_MAP
+end
+
+local function killBricksActive()
+	return deleteKillBricks and killBricksSupported()
+end
 
 local function isKillBrick(part)
 	if not part:IsA("BasePart") then return false end
@@ -210,23 +317,57 @@ local function removeAllKillBricks()
 	return removed
 end
 
+local function checkKillBrickInstance(inst)
+	local candidate = nil
+	if inst:IsA("BasePart") then
+		candidate = inst
+	elseif inst.Parent and inst.Parent:IsA("BasePart") then
+		candidate = inst.Parent
+	end
+	if candidate and candidate.Parent and isKillBrick(candidate) then
+		pcall(candidate.Destroy, candidate)
+	end
+end
+
 workspace.DescendantAdded:Connect(function(inst)
-	if deleteKillBricks and isKillBrick(inst) then
-		pcall(function() inst:Destroy() end)
+	if killBricksActive() then
+		checkKillBrickInstance(inst)
+	end
+end)
+
+table.insert(mapChangedCallbacks, function(map)
+	if not deleteKillBricks then return end
+	if map and map.Name == KILLBRICK_MAP then
+		removeAllKillBricks()
+		task.delay(2, function()
+			if killBricksActive() then removeAllKillBricks() end
+		end)
+		notify("Misc", "House map loaded. Kill brick deletion resumed.")
+	elseif map then
+		notify("Misc", "Error: the current map isn't supported. Kill brick deletion is paused until the House map loads.", 5)
 	end
 end)
 
 
 
-GeneralTab:Toggle({
+killBrickToggle = MiscTab:Toggle({
 	Title = "Delete Kill Bricks",
 	Value = false,
 	Callback = function(v)
-		deleteKillBricks = v
-		if v then
-			local count = removeAllKillBricks()
-			notify("General", "Deleted " .. count .. " kill brick(s).")
+		if not v then
+			deleteKillBricks = false
+			return
 		end
+		if not killBricksSupported() then
+			deleteKillBricks = false
+			local mapName = currentMap and currentMap.Name or "none"
+			notify("Misc", "Error: the current map isn't supported (current: " .. mapName .. "). Delete Kill Bricks only works on the House map.", 6)
+			pcall(function() killBrickToggle:Set(false) end)
+			return
+		end
+		deleteKillBricks = true
+		local count = removeAllKillBricks()
+		notify("Misc", "Deleted " .. count .. " kill brick(s). New ones are removed as they appear.")
 	end,
 })
 
@@ -266,7 +407,7 @@ task.spawn(function()
 	end
 end)
 
-GeneralTab:Toggle({
+MiscTab:Toggle({
 	Title = "Anti-AFK",
 	Value = false,
 	Callback = function(v)
@@ -279,14 +420,14 @@ GeneralTab:Toggle({
 	end,
 })
 
-GeneralTab:Button({
+MiscTab:Button({
 	Title = "Reset Character",
 	Callback = function()
 		local _, hum = getCharacter()
 		if hum then
 			hum.Health = 0
 		else
-			notify("General", "Character not found.")
+			notify("Misc", "Character not found.")
 		end
 	end,
 })
@@ -296,6 +437,7 @@ end
 do
 
 local FarmTab = TabRefs["Auto Farm"]
+local SurvivorTabForEscape = TabRefs["Survivor"]
 
 local autoPlay = false
 local autoSkip = false
@@ -494,8 +636,8 @@ FarmTab:Toggle({
 	Callback = function(v) autoSkip = v end,
 })
 
-FarmTab:Toggle({
-	Title = "Auto Escape (Exit)",
+SurvivorTabForEscape:Toggle({
+	Title = "Auto Escape",
 	Value = false,
 	Callback = function(v) autoEscape = v end,
 })
@@ -786,6 +928,17 @@ SurvivorTab:Slider({
 end
 
 local PiggyTab = TabRefs["Piggy"]
+
+do
+
+local SelfPlayTab = TabRefs["Self Play"]
+
+SelfPlayTab:Paragraph({
+	Title = "Self Play",
+	Desc = "Self Play is currently in development and will be available in a future update. Stay tuned!",
+})
+
+end
 
 do
 
@@ -1098,43 +1251,6 @@ local IGNORED_FOLDERS = {
 	MainMenuForest = true,
 }
 
-local MAP_NAMES = {
-
-	House = true,
-	Station = true,
-	Gallery = true,
-	Forest = true,
-	School = true,
-	Hospital = true,
-	Metro = true,
-	Carnival = true,
-	City = true,
-	Mall = true,
-	Outpost = true,
-	Plant = true,
-
-	Alleys = true,
-	Store = true,
-	Refinery = true,
-	["Safe Place"] = true,
-	Sewers = true,
-	Factory = true,
-	Port = true,
-	Ship = true,
-	Docks = true,
-	Temple = true,
-	Camp = true,
-	Lab = true,
-
-	Heist = true,
-	Distraction = true,
-	Breakout = true,
-	Mansion = true,
-	["Winter Holiday"] = true,
-	["Distorted Holiday"] = true,
-	["Holiday Spirit"] = true,
-}
-
 local CATEGORY_COLORS = {
 	Keys = Color3.fromRGB(255, 220, 0),
 	Cards = Color3.fromRGB(80, 160, 255),
@@ -1176,26 +1292,57 @@ local TRAP_NAMES = {
 local TRAP_COLOR = Color3.fromRGB(255, 120, 0)
 
 local deleteTraps = false
+local trapConnection = nil
+local trapLoopId = 0
+
+local function isTrapInstance(inst)
+	return TRAP_NAMES[inst.Name] == true
+		and (inst:IsA("Model") or inst:IsA("BasePart"))
+		and not (player.Character and inst:IsDescendantOf(player.Character))
+end
+
+local function destroyTrap(inst)
+	if not inst.Parent then return false end
+	return (pcall(inst.Destroy, inst))
+end
 
 local function removeAllTraps()
 	local removed = 0
 	for _, inst in ipairs(workspace:GetDescendants()) do
-		if TRAP_NAMES[inst.Name] and (inst:IsA("Model") or inst:IsA("BasePart"))
-			and not (player.Character and inst:IsDescendantOf(player.Character)) then
-			if pcall(function() inst:Destroy() end) then
-				removed += 1
-			end
+		if isTrapInstance(inst) and destroyTrap(inst) then
+			removed += 1
 		end
 	end
 	return removed
 end
 
-workspace.DescendantAdded:Connect(function(inst)
-	if deleteTraps and TRAP_NAMES[inst.Name] and (inst:IsA("Model") or inst:IsA("BasePart"))
-		and not (player.Character and inst:IsDescendantOf(player.Character)) then
-		pcall(function() inst:Destroy() end)
+local function stopTrapMonitor()
+	trapLoopId += 1
+	if trapConnection then
+		trapConnection:Disconnect()
+		trapConnection = nil
 	end
-end)
+end
+
+local function startTrapMonitor()
+	stopTrapMonitor()
+	local myId = trapLoopId
+
+	trapConnection = workspace.DescendantAdded:Connect(function(inst)
+		if deleteTraps and isTrapInstance(inst) then
+			destroyTrap(inst)
+		end
+	end)
+
+	task.spawn(function()
+		while deleteTraps and trapLoopId == myId do
+			task.wait(1)
+			if deleteTraps and trapLoopId == myId then
+				pcall(removeAllTraps)
+			end
+		end
+	end)
+end
 
 TabRefs["Survivor"]:Toggle({
 	Title = "Delete Traps",
@@ -1204,8 +1351,19 @@ TabRefs["Survivor"]:Toggle({
 		deleteTraps = v
 		if v then
 			local count = removeAllTraps()
-			notify("Survivor", "Deleted " .. count .. " trap(s).")
+			startTrapMonitor()
+			notify("Survivor", "Deleted " .. count .. " trap(s). New traps will be deleted automatically.")
+		else
+			stopTrapMonitor()
 		end
+	end,
+})
+
+TabRefs["Survivor"]:Button({
+	Title = "Delete Traps Once",
+	Callback = function()
+		local count = removeAllTraps()
+		notify("Survivor", "Deleted " .. count .. " trap(s).")
 	end,
 })
 
@@ -1219,6 +1377,10 @@ local visTrapNames = false
 local visObjects = false
 local visNames = false
 local visFilter = "All"
+local highlightStyle = "Highlight Mode"
+
+local ONE_TIME_USE = "One Time Use"
+local MULTI_USE = "Multi Use"
 
 local visuals = {}
 
@@ -1418,50 +1580,418 @@ local function itemLabel(root, info)
 	return root.Name
 end
 
+local ONE_TIME_ATTRS = { "OneTime", "OneTimeUse", "SingleUse", "UseOnce", "Consumable" }
+local MULTI_USE_ATTRS = { "MultiUse", "Reusable", "Repeatable" }
+
+local usageByPrompt = setmetatable({}, { __mode = "k" })
+local usageBySignature = {}
+local usageWatching = setmetatable({}, { __mode = "k" })
+
+local function usagePromptOf(root)
+	if root:IsA("ProximityPrompt") then return root end
+	return root:FindFirstChildWhichIsA("ProximityPrompt", true)
+end
+
+local function usageSignature(prompt)
+	local obj = prompt.ObjectText or ""
+	if obj == "" then return nil end
+	return obj .. "|" .. (prompt.ActionText or "")
+end
+
+local function explicitUsage(root, prompt)
+	for _, holder in ipairs({ root, prompt }) do
+		local one, multi = false, false
+		for _, n in ipairs(ONE_TIME_ATTRS) do
+			if holder:GetAttribute(n) == true then one = true end
+		end
+		for _, n in ipairs(MULTI_USE_ATTRS) do
+			if holder:GetAttribute(n) == true then multi = true end
+		end
+		local uses = holder:GetAttribute("MaxUses")
+		if type(uses) ~= "number" then uses = holder:GetAttribute("Uses") end
+		if type(uses) == "number" then
+			if uses == 1 then one = true elseif uses > 1 then multi = true end
+		end
+		if one and not multi then return ONE_TIME_USE end
+		if multi and not one then return MULTI_USE end
+	end
+	return nil
+end
+
+local function itemRequiredOf(prompt)
+	local req = prompt:GetAttribute("ItemRequired")
+	return type(req) == "string" and req ~= ""
+end
+
+local function classifyUsage(root, info)
+	local prompt = usagePromptOf(root)
+	if not prompt then return nil end
+
+	local explicit = explicitUsage(root, prompt)
+	if explicit then return explicit end
+
+	local learned = usageByPrompt[prompt]
+	if learned then return learned end
+
+	local sig = usageSignature(prompt)
+	if sig and usageBySignature[sig] then
+		return usageBySignature[sig]
+	end
+
+	if (root.Parent and isContainer(root.Parent)) or info.category ~= "Other" or info.knownName then
+		return ONE_TIME_USE
+	end
+
+	if itemRequiredOf(prompt) then
+		return ONE_TIME_USE
+	end
+
+	return nil
+end
+
+local function recordUsage(prompt, result)
+	usageByPrompt[prompt] = result
+	local sig = usageSignature(prompt)
+	if sig then
+		local existing = usageBySignature[sig]
+		if existing == nil then
+			usageBySignature[sig] = result
+		elseif existing ~= result then
+			usageBySignature[sig] = false
+		end
+	end
+end
+
+ProximityPromptService.PromptTriggered:Connect(function(prompt, plr)
+	if plr ~= player or usageByPrompt[prompt] or usageWatching[prompt] then return end
+	usageWatching[prompt] = true
+
+	task.spawn(function()
+		local sawDisabled = false
+		local result = nil
+		local t0 = os.clock()
+
+		while os.clock() - t0 < 6 do
+			task.wait(0.25)
+			if not prompt:IsDescendantOf(workspace) then
+				result = ONE_TIME_USE
+				break
+			end
+			if not prompt.Enabled then
+				sawDisabled = true
+			elseif sawDisabled then
+				result = MULTI_USE
+				break
+			end
+		end
+
+		if not result then
+			result = sawDisabled and ONE_TIME_USE or MULTI_USE
+		end
+
+		usageWatching[prompt] = nil
+		recordUsage(prompt, result)
+	end)
+end)
+
+local function subNameOf(inst, text)
+	if not inst:IsA("Model") then return nil end
+	local n = inst.Name
+	if isNumeric(n) or string.lower(n) == string.lower(text) then return nil end
+	return n
+end
+
+local boxGui = nil
+local activeBoxes = {}
+local boxCount = 0
+local boxConnection = nil
+local BOX_CORNERS = {}
+for _, x in ipairs({ -0.5, 0.5 }) do
+	for _, y in ipairs({ -0.5, 0.5 }) do
+		for _, z in ipairs({ -0.5, 0.5 }) do
+			table.insert(BOX_CORNERS, Vector3.new(x, y, z))
+		end
+	end
+end
+
+local function tryParentGui(gui, parent)
+	if not parent then return false end
+	local ok = pcall(function() gui.Parent = parent end)
+	return ok and gui.Parent == parent
+end
+
+local function getBoxGui()
+	if boxGui and boxGui.Parent then return boxGui end
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "StillhavenBoxes"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 10
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+	local candidates = {}
+	if typeof(gethui) == "function" then
+		local ok, h = pcall(gethui)
+		if ok and h then table.insert(candidates, h) end
+	end
+	table.insert(candidates, game:GetService("CoreGui"))
+	table.insert(candidates, player:FindFirstChildOfClass("PlayerGui"))
+
+	for _, parent in ipairs(candidates) do
+		if tryParentGui(gui, parent) then break end
+	end
+	boxGui = gui
+	return gui
+end
+
+local function makeBoxLabel(parent, text, color, size, font, anchor, position, align)
+	local l = Instance.new("TextLabel")
+	l.BackgroundTransparency = 1
+	l.AutomaticSize = Enum.AutomaticSize.XY
+	l.Size = UDim2.new()
+	l.AnchorPoint = anchor
+	l.Position = position
+	l.Text = text
+	l.TextColor3 = color
+	l.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	l.TextStrokeTransparency = 0.4
+	l.Font = font
+	l.TextSize = size
+	l.TextXAlignment = align
+	l.TextWrapped = false
+	l.Parent = parent
+	return l
+end
+
+local function updateBox(box, cam)
+	local target, part = box.target, box.part
+	if not (target.Parent and part.Parent) then
+		box.frame.Visible = false
+		return
+	end
+
+	local cf, size
+	if box.isModel then
+		local now = os.clock()
+		if now >= box.nextBounds then
+			box.nextBounds = now + 0.3
+			local ok, bbCF, bbSize = pcall(target.GetBoundingBox, target)
+			if ok then
+				box.offset = part.CFrame:ToObjectSpace(bbCF)
+				box.size = bbSize
+			end
+		end
+		cf = part.CFrame * box.offset
+		size = box.size
+	else
+		cf = part.CFrame
+		size = part.Size
+	end
+
+	local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+	local any = false
+	for _, c in ipairs(BOX_CORNERS) do
+		local p = cam:WorldToViewportPoint(cf:PointToWorldSpace(size * c))
+		if p.Z > 0 then
+			any = true
+			if p.X < minX then minX = p.X end
+			if p.X > maxX then maxX = p.X end
+			if p.Y < minY then minY = p.Y end
+			if p.Y > maxY then maxY = p.Y end
+		end
+	end
+
+	if not any then
+		box.frame.Visible = false
+		return
+	end
+
+	local pad = box.pad
+	box.frame.Position = UDim2.fromOffset(minX - pad, minY - pad)
+	box.frame.Size = UDim2.fromOffset(math.max(maxX - minX, 4) + pad * 2, math.max(maxY - minY, 4) + pad * 2)
+	box.frame.Visible = true
+end
+
+local function startBoxLoop()
+	if boxConnection then return end
+	boxConnection = RunService.RenderStepped:Connect(function()
+		local cam = workspace.CurrentCamera
+		if not cam then return end
+		for box in pairs(activeBoxes) do
+			local ok = pcall(updateBox, box, cam)
+			if not ok then box.frame.Visible = false end
+		end
+	end)
+end
+
+local function createBox(target, part, color, opts)
+	opts = opts or {}
+
+	local frame = Instance.new("Frame")
+	frame.Name = "StillhavenBox"
+	frame.BackgroundTransparency = 1
+	frame.BorderSizePixel = 0
+	frame.Visible = false
+
+	if opts.stroke then
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = color
+		stroke.Thickness = 1.5
+		stroke.LineJoinMode = Enum.LineJoinMode.Miter
+		stroke.Parent = frame
+	end
+
+	if opts.top and opts.top ~= "" then
+		makeBoxLabel(frame, opts.top, color, 12, Enum.Font.GothamBold,
+			Vector2.new(0, 1), UDim2.new(0, 0, 0, -2), Enum.TextXAlignment.Left)
+	end
+	if opts.sub and opts.sub ~= "" then
+		makeBoxLabel(frame, opts.sub, Color3.fromRGB(225, 225, 225), 10, Enum.Font.Gotham,
+			Vector2.new(0.5, 0), UDim2.new(0.5, 0, 1, 2), Enum.TextXAlignment.Center)
+	end
+
+	local sideLabel = nil
+	if opts.side and opts.side ~= "" then
+		sideLabel = makeBoxLabel(frame, opts.side, Color3.fromRGB(235, 235, 235), 11, Enum.Font.GothamMedium,
+			Vector2.new(0, 0.5), UDim2.new(1, 4, 0.5, 0), Enum.TextXAlignment.Left)
+	end
+
+	frame.Parent = getBoxGui()
+
+	local box = {
+		sideLabel = sideLabel,
+		alive = true,
+		target = target,
+		part = part,
+		frame = frame,
+		isModel = target:IsA("Model"),
+		offset = CFrame.new(),
+		size = Vector3.one,
+		nextBounds = 0,
+		pad = opts.pad or 0,
+	}
+
+	function box:SetSide(text)
+		if self.sideLabel and self.sideLabel.Text ~= text then
+			self.sideLabel.Text = text
+		end
+	end
+
+	function box:Destroy()
+		if not self.alive then return end
+		self.alive = false
+		activeBoxes[self] = nil
+		boxCount -= 1
+		if boxCount <= 0 and boxConnection then
+			boxConnection:Disconnect()
+			boxConnection = nil
+			boxCount = 0
+		end
+		self.frame:Destroy()
+	end
+
+	activeBoxes[box] = true
+	boxCount += 1
+	startBoxLoop()
+	return box
+end
+
+local function createHighlight(target, color, fillTransparency)
+	local h = Instance.new("Highlight")
+	h.Name = "StillhavenHighlight"
+	h.FillColor = color
+	h.OutlineColor = color
+	h.FillTransparency = fillTransparency
+	h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	h.Adornee = target
+	h.Parent = target
+	return h
+end
+
+local function createEffect(target, color, fillTransparency)
+	if highlightStyle == "Box Mode" then
+		local part = findPart(target)
+		if not part then return nil end
+		return createBox(target, part, color, { stroke = true, pad = 3 })
+	end
+	return createHighlight(target, color, fillTransparency)
+end
+
+local function effectValid(h, model, wantBox)
+	if wantBox then
+		return type(h) == "table" and h.alive and h.target == model
+	end
+	return typeof(h) == "Instance" and h.Parent == model
+end
+
 local function destroyVisual(key)
 	local v = visuals[key]
 	if not v then return end
-	if v.highlight then v.highlight:Destroy() end
+	if v.effect then v.effect:Destroy() end
+	if v.box then v.box:Destroy() end
 	if v.billboard then v.billboard:Destroy() end
 	visuals[key] = nil
 end
 
 local function makeVisual(w)
-	local v = { text = w.text, hl = w.hl, label = w.label, target = w.target, part = w.part }
+	local v = { text = w.text, sub = w.sub, hl = w.hl, label = w.label, target = w.target, part = w.part, style = highlightStyle }
+
+	if highlightStyle == "Box Mode" then
+		if w.hl or w.label then
+			v.box = createBox(w.target, w.part, w.color, {
+				stroke = w.hl,
+				top = w.label and w.text or nil,
+				sub = w.label and w.sub or nil,
+			})
+		end
+		return v
+	end
 
 	if w.hl then
-		local h = Instance.new("Highlight")
-		h.FillColor = w.color
-		h.OutlineColor = w.color
-		h.FillTransparency = 0.6
-		h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		h.Adornee = w.target
-		h.Parent = w.target
-		v.highlight = h
+		v.effect = createHighlight(w.target, w.color, 0.6)
 	end
 
 	if w.label then
 		local bb = Instance.new("BillboardGui")
-		bb.Size = UDim2.fromOffset(180, 30)
+		bb.Size = UDim2.fromOffset(200, 34)
 		bb.StudsOffset = Vector3.new(0, 3, 0)
 		bb.AlwaysOnTop = true
 		bb.Adornee = w.part
 		bb.Parent = w.part
 
-		local t = Instance.new("TextLabel")
-		t.Size = UDim2.fromScale(1, 1)
-		t.BackgroundTransparency = 1
-		t.Text = w.text
-		t.TextColor3 = w.color
-		t.TextStrokeTransparency = 0
-		t.Font = Enum.Font.GothamBold
-		t.TextScaled = true
-		t.Parent = bb
+		local layout = Instance.new("UIListLayout")
+		layout.SortOrder = Enum.SortOrder.LayoutOrder
+		layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+		layout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+		layout.Parent = bb
+
+		local top = makeBoxLabel(bb, w.text, w.color, 12, Enum.Font.GothamBold,
+			Vector2.zero, UDim2.new(), Enum.TextXAlignment.Center)
+		top.LayoutOrder = 1
+
+		if w.sub then
+			local sub = makeBoxLabel(bb, w.sub, Color3.fromRGB(225, 225, 225), 10, Enum.Font.Gotham,
+				Vector2.zero, UDim2.new(), Enum.TextXAlignment.Center)
+			sub.LayoutOrder = 2
+		end
 
 		v.billboard = bb
 	end
 
 	return v
+end
+
+local function visualHealthy(v, w)
+	if not v or v.style ~= highlightStyle then return false end
+	if highlightStyle == "Box Mode" then
+		if w.hl or w.label then
+			return v.box ~= nil and v.box.alive
+		end
+		return true
+	end
+	if w.hl and not (v.effect and v.effect.Parent) then return false end
+	if w.label and not (v.billboard and v.billboard.Parent) then return false end
+	return true
 end
 
 local trackedTrickOrTreat = setmetatable({}, { __mode = "k" })
@@ -1470,11 +2000,11 @@ local trackedTraps = setmetatable({}, { __mode = "k" })
 local trackedOutpostBots = setmetatable({}, { __mode = "k" })
 local trackedFriendlyNpcs = setmetatable({}, { __mode = "k" })
 
+-- An NPC is any model that carries an NPCScript. This is checked on its own
+-- and never depends on (or is overridden by) an Enemy value being present.
 local function isFriendlyNpcModel(model)
 	if not (model and model:IsA("Model")) then return false end
-	if not model:FindFirstChild("NPCScript", true) then return false end
-	local toolReq = model:FindFirstChild("ToolRequired", true)
-	return toolReq ~= nil and toolReq:IsA("StringValue")
+	return model:FindFirstChild("NPCScript", true) ~= nil
 end
 
 local function trackInstance(inst)
@@ -1483,11 +2013,17 @@ local function trackInstance(inst)
 	elseif inst:IsA("BoolValue") and inst.Name == "Enemy" then
 		local model = inst:FindFirstAncestorOfClass("Model")
 		if model then
-			trackedEnemies[model] = inst
+			if isFriendlyNpcModel(model) then
+				trackedEnemies[model] = nil
+				trackedFriendlyNpcs[model] = true
+			else
+				trackedEnemies[model] = inst
+			end
 		end
-	elseif inst.Name == "NPCScript" or (inst:IsA("StringValue") and inst.Name == "ToolRequired") then
+	elseif inst.Name == "NPCScript" then
 		local model = inst:FindFirstAncestorOfClass("Model")
 		if model and isFriendlyNpcModel(model) then
+			trackedEnemies[model] = nil
 			trackedFriendlyNpcs[model] = true
 		end
 	elseif (inst:IsA("Humanoid") or inst:IsA("AnimationController")) and inst.Parent and inst.Parent:IsA("Model") then
@@ -1526,6 +2062,8 @@ local function refreshVisuals()
 				local show
 				if isDecoy then
 					show = visAbility
+				elseif isFriendlyNpcModel(model) then
+					show = false
 				else
 					show = visPiggy and hasEnemyValue(model)
 				end
@@ -1601,6 +2139,9 @@ local function refreshVisuals()
 		for model, enemyVal in pairs(trackedEnemies) do
 			if not model.Parent or not enemyVal.Parent or not enemyVal:IsDescendantOf(model) then
 				trackedEnemies[model] = nil
+			elseif isFriendlyNpcModel(model) then
+				trackedEnemies[model] = nil
+				trackedFriendlyNpcs[model] = true
 			elseif model ~= player.Character and not wanted[model]
 				and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen")
 				and model.Name ~= "Decoy" then
@@ -1682,8 +2223,18 @@ local function refreshVisuals()
 	end
 
 	if visObjects or visNames then
+		local usageFilter = visFilter == ONE_TIME_USE or visFilter == MULTI_USE
 		for root, info in pairs(gatherItems()) do
-			if visFilter == "All" or visFilter == info.category then
+			local include
+			if visFilter == "All" then
+				include = true
+			elseif usageFilter then
+				include = classifyUsage(root, info) == visFilter
+			else
+				include = visFilter == info.category
+			end
+
+			if include then
 				local part = findPart(root) or info.meshPart
 				if part then
 					wanted[root] = {
@@ -1706,11 +2257,10 @@ local function refreshVisuals()
 	end
 
 	for key, w in pairs(wanted) do
+		w.sub = subNameOf(w.target, w.text)
 		local v = visuals[key]
-		local hlOk = not w.hl or (v and v.highlight and v.highlight.Parent ~= nil)
-		local bbOk = not w.label or (v and v.billboard and v.billboard.Parent ~= nil)
-		local same = v and hlOk and bbOk and v.text == w.text and v.hl == w.hl and v.label == w.label
-			and v.target == w.target and v.part == w.part
+		local same = visualHealthy(v, w) and v.text == w.text and v.sub == w.sub and v.hl == w.hl
+			and v.label == w.label and v.target == w.target and v.part == w.part
 		if not same then
 			destroyVisual(key)
 			visuals[key] = makeVisual(w)
@@ -1801,7 +2351,7 @@ VisualsTab:Toggle({
 })
 
 VisualsTab:Toggle({
-	Title = "Ability ESP",
+	Title = "Highlight Abilities",
 	Value = false,
 	Callback = function(v) visAbility = v end,
 })
@@ -1855,10 +2405,24 @@ VisualsTab:Toggle({
 
 VisualsTab:Dropdown({
 	Title = "Object Filter",
-	Values = { "All", "Keys", "Cards", "Ammo", "Other" },
+	Values = { "All", "Keys", "Cards", "Ammo", "Other", ONE_TIME_USE, MULTI_USE },
 	Value = "All",
 	Callback = function(opt)
 		visFilter = type(opt) == "table" and opt[1] or opt
+		pcall(refreshVisuals)
+	end,
+})
+
+VisualsTab:Dropdown({
+	Title = "Highlight Style",
+	Values = { "Highlight Mode", "Box Mode" },
+	Value = "Highlight Mode",
+	Callback = function(opt)
+		local style = type(opt) == "table" and opt[1] or opt
+		if style ~= "Highlight Mode" and style ~= "Box Mode" then return end
+		if style == highlightStyle then return end
+		highlightStyle = style
+		pcall(refreshVisuals)
 	end,
 })
 
@@ -2043,32 +2607,11 @@ autoKillToggle = PiggyTab:Toggle({
 	end,
 })
 
-local function makeDistanceTag(head)
-	local bb = Instance.new("BillboardGui")
-	bb.Name = "StillhavenDistance"
-	bb.Size = UDim2.fromOffset(120, 24)
-	bb.StudsOffset = Vector3.new(0, 2.5, 0)
-	bb.AlwaysOnTop = true
-	bb.Adornee = head
-	bb.Parent = head
-
-	local t = Instance.new("TextLabel")
-	t.Size = UDim2.fromScale(1, 1)
-	t.BackgroundTransparency = 1
-	t.Text = ""
-	t.TextColor3 = Color3.fromRGB(255, 255, 255)
-	t.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-	t.TextStrokeTransparency = 0
-	t.Font = Enum.Font.GothamBold
-	t.TextScaled = true
-	t.Parent = bb
-
-	return { bb = bb, text = t }
-end
+local DISTANCE_COLOR = Color3.fromRGB(235, 235, 235)
 
 local function clearDistanceTags()
 	for model, tag in pairs(distanceTags) do
-		if tag.bb then tag.bb:Destroy() end
+		tag:Destroy()
 		distanceTags[model] = nil
 	end
 end
@@ -2081,26 +2624,26 @@ task.spawn(function()
 				local targets = survivorModels()
 
 				for model in pairs(targets) do
-					local head = model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart")
-					if head then
+					local root = model:FindFirstChild("HumanoidRootPart")
+					if root then
 						local tag = distanceTags[model]
-						if not tag or not tag.bb.Parent or tag.bb.Adornee ~= head then
-							if tag and tag.bb then tag.bb:Destroy() end
-							tag = makeDistanceTag(head)
+						if not tag or not tag.alive or tag.part ~= root then
+							if tag then tag:Destroy() end
+							tag = createBox(model, root, DISTANCE_COLOR, { side = "--" })
 							distanceTags[model] = tag
 						end
 						if myRoot then
-							local dist = (head.Position - myRoot.Position).Magnitude
-							tag.text.Text = string.format("%d studs", math.floor(dist + 0.5))
+							local dist = (root.Position - myRoot.Position).Magnitude
+							tag:SetSide(string.format("%d studs", math.floor(dist + 0.5)))
 						else
-							tag.text.Text = "--"
+							tag:SetSide("--")
 						end
 					end
 				end
 
 				for model, tag in pairs(distanceTags) do
 					if not targets[model] then
-						if tag.bb then tag.bb:Destroy() end
+						tag:Destroy()
 						distanceTags[model] = nil
 					end
 				end
@@ -2108,7 +2651,7 @@ task.spawn(function()
 		else
 			clearDistanceTags()
 		end
-		task.wait(0.3)
+		task.wait(0.15)
 	end
 end)
 
@@ -2125,18 +2668,17 @@ task.spawn(function()
 		local active = {}
 		if gunHighlightOn then
 			pcall(function()
+				local wantBox = highlightStyle == "Box Mode"
 				for model in pairs(survivorModels()) do
 					if holdsGun(model) then
 						active[model] = true
 						local h = gunHighlights[model]
-						if not h or h.Parent ~= model then
-							h = Instance.new("Highlight")
-							h.FillColor = GUN_HIGHLIGHT_COLOR
-							h.OutlineColor = GUN_HIGHLIGHT_COLOR
-							h.FillTransparency = 0.5
-							h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-							h.Adornee = model
-							h.Parent = model
+						if not h or not effectValid(h, model, wantBox) then
+							if h then
+								h:Destroy()
+								gunHighlights[model] = nil
+							end
+							h = createEffect(model, GUN_HIGHLIGHT_COLOR, 0.5)
 							gunHighlights[model] = h
 						end
 					end
@@ -2579,10 +3121,34 @@ do
 			return out
 		end
 
+		local function listInventoryNames()
+			local seen, out = {}, {}
+			local char = player.Character
+			local backpack = player:FindFirstChildOfClass("Backpack")
+			for _, c in ipairs({ char, backpack }) do
+				if c then
+					for _, child in ipairs(c:GetChildren()) do
+						if child:IsA("Tool") and not seen[child.Name] then
+							seen[child.Name] = true
+							table.insert(out, child.Name)
+						end
+					end
+				end
+			end
+			table.sort(out)
+			return out
+		end
+
 		local function buildOptions()
 			local entries = collectItemEntries()
+			local held = listInventoryNames()
 			optionMap = {}
 			local options = {}
+			for _, name in ipairs(held) do
+				local key = "Held: " .. name
+				optionMap[key] = { inventory = true, rawName = name, name = name, category = "Other" }
+				table.insert(options, key)
+			end
 			for i, e in ipairs(entries) do
 				local key = string.format("%s [%d]", e.name, i)
 				optionMap[key] = e
@@ -2591,7 +3157,7 @@ do
 			if #options == 0 then
 				table.insert(options, "No items found")
 			end
-			return options, #entries
+			return options, #entries + #held
 		end
 
 		local function refreshList(force)
@@ -2669,7 +3235,7 @@ do
 			local out = {}
 			for _, d in ipairs(workspace:GetDescendants()) do
 				if d:IsA("ProximityPrompt") then
-					local req = parseRequired(d:GetAttribute("ItemRequired"))
+					local req = d.Enabled and parseRequired(d:GetAttribute("ItemRequired")) or {}
 					if #req > 0 then
 						local covered = true
 						local usesThis = false
@@ -2907,51 +3473,46 @@ do
 
 		local function runAutoUsePass()
 			local normal, plants = {}, {}
+			local skipped = 0
 			for _, e in ipairs(collectItemEntries()) do
 				if not isSkippedForAuto(e) and not pickedRoots[e.root] then
-					if isPlant(e) then
-						table.insert(plants, e)
+					local prompt = promptOf(e.root)
+					if prompt and prompt.Enabled then
+						if isPlant(e) then
+							table.insert(plants, e)
+						else
+							table.insert(normal, e)
+						end
 					else
-						table.insert(normal, e)
+						skipped += 1
 					end
 				end
 			end
 
-			local pending = {}
-			for _, e in ipairs(normal) do table.insert(pending, e) end
-			for _, e in ipairs(plants) do table.insert(pending, e) end
+			local queue = {}
+			for _, e in ipairs(normal) do table.insert(queue, e) end
+			for _, e in ipairs(plants) do table.insert(queue, e) end
 
 			local usedItems, consumedItems, reusableItems = 0, 0, 0
+			local progress = 0
 
-			for _ = 1, 3 do
-				if #pending == 0 or not autoUseOn then break end
-
-				local nextPending = {}
-				for _, entry in ipairs(pending) do
-					if not autoUseOn then break end
-
-					if not entry.root.Parent then
-
-					elseif not promptOf(entry.root) then
-						table.insert(nextPending, entry)
-					else
-						if pickUpCore(entry) then
-							local used, consumed, uses = useItemFully(entry, nil, true)
-							if used then
-								usedItems += 1
-								if consumed then
-									consumedItems += 1
-								elseif uses > 1 then
-									reusableItems += 1
-								end
+			for _, entry in ipairs(queue) do
+				if not autoUseOn then break end
+				local prompt = entry.root.Parent and promptOf(entry.root)
+				if prompt and prompt.Enabled then
+					if pickUpCore(entry) then
+						progress += 1
+						local used, consumed, uses = useItemFully(entry, nil, true)
+						if used then
+							usedItems += 1
+							if consumed then
+								consumedItems += 1
+								progress += 1
+							elseif uses > 1 then
+								reusableItems += 1
 							end
 						end
 					end
-				end
-
-				pending = nextPending
-				if #pending > 0 and autoUseOn then
-					task.wait(1.5)
 				end
 			end
 
@@ -2967,6 +3528,7 @@ do
 							usedItems += 1
 							if consumed then
 								consumedItems += 1
+								progress += 1
 							elseif uses > 1 then
 								reusableItems += 1
 							end
@@ -2978,11 +3540,13 @@ do
 			if usedItems > 0 then
 				notify(
 					"Auto Use",
-					string.format("Used %d item(s). Used up: %d. Reused: %d. Waiting: %d.",
-						usedItems, consumedItems, reusableItems, #pending),
+					string.format("Used %d item(s). Used up: %d. Reused: %d. Skipped inactive: %d.",
+						usedItems, consumedItems, reusableItems, skipped),
 					6
 				)
 			end
+
+			return progress
 		end
 		local function hasWeaponType()
 			local hasGun = false
@@ -3061,6 +3625,7 @@ do
 		end
 
 		I.buildOptions = buildOptions
+		I.inventoryNames = listInventoryNames
 		I.refreshList = refreshList
 		I.currentEntry = currentEntry
 		I.pickUpCore = pickUpCore
@@ -3106,6 +3671,10 @@ do
 				notify("Items", "No items found. Press Refresh Item List.")
 				return
 			end
+			if entry.inventory then
+				notify("Items", entry.name .. " is already in your inventory. Use Use Item instead.")
+				return
+			end
 			busy = true
 			task.spawn(function()
 				I.withNoclip(function()
@@ -3130,7 +3699,7 @@ do
 	})
 
 	ItemsTab:Button({
-		Title = "Use Item on Door",
+		Title = "Use Item",
 		Callback = function()
 			if busy then notify("Items", "Still working, please wait."); return end
 			local entry = I.currentEntry()
@@ -3169,15 +3738,30 @@ do
 
 			task.spawn(function()
 				autoUseRunning = true
+				local idleNotified = false
 				while autoUseOn do
 					if busy then
 						task.wait(1)
 					else
 						busy = true
-						I.withNoclip(I.runAutoUsePass)
+						local progress = 0
+						I.withNoclip(function()
+							progress = I.runAutoUsePass() or 0
+						end)
+						pcall(I.refreshList, true)
 						busy = false
+
 						if autoUseOn then
-							task.wait(5)
+							if progress > 0 then
+								idleNotified = false
+								task.wait(1)
+							else
+								if not idleNotified then
+									idleNotified = true
+									notify("Auto Use", "Nothing more to use right now. Watching for new items.")
+								end
+								task.wait(5)
+							end
 						end
 					end
 				end
@@ -3187,11 +3771,19 @@ do
 	})
 
 	task.spawn(function()
+		local lastInventory = ""
+		local ticks = 0
 		while true do
+			task.wait(1)
+			ticks += 1
 			if not busy then
-				pcall(I.refreshList, false)
+				local inv = table.concat(I.inventoryNames(), "|")
+				if inv ~= lastInventory or ticks >= 10 then
+					lastInventory = inv
+					ticks = 0
+					pcall(I.refreshList, false)
+				end
 			end
-			task.wait(10)
 		end
 	end)
 end
@@ -3211,7 +3803,7 @@ InfoTab:Paragraph({
 
 InfoTab:Paragraph({
 	Title = "Release v" .. VERSION,
-	Desc = "Full Piggy hub featuring Auto Farm, Item automation & Collect Ammo, Survivor tools, Piggy role & combat utilities, ESP & Lighting visuals (Infected, Survivors, Friendly NPCs, Outpost Bots, Abilities, Traps, Items), Movement, Audio player, and General QoL.",
+	Desc = "Full Piggy hub featuring Auto Farm, Item automation & Collect Ammo, Survivor tools, Piggy role & combat utilities, ESP & Lighting visuals (Infected, Survivors, Friendly NPCs, Outpost Bots, Abilities, Traps, Items) with Highlight or Box display, Movement, Audio player, and Misc QoL.",
 })
 
 
