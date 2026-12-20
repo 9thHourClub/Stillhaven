@@ -5,13 +5,14 @@ local GuiService = game:GetService("GuiService")
 local SoundService = game:GetService("SoundService")
 local Lighting = game:GetService("Lighting")
 local ProximityPromptService = game:GetService("ProximityPromptService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
 local camera = workspace.CurrentCamera
 local mouse = player:GetMouse()
 
 local HUB_NAME = "Stillhaven"
-local VERSION = "1.0.0"
+local VERSION = "2.0.0"
 local DISCORD_INVITE = "https://discord.gg/M56uzjvAsa"
 local ICON = 4483362458
 
@@ -124,16 +125,77 @@ local function wrapTab(tab)
 		}
 	end
 
+	function api:Section(title)
+		return wrapTab(tab:AddSection(title))
+	end
+
 	return api
 end
 
 local TabRefs = {}
-for _, name in ipairs({ "Auto Farm", "Items", "Survivor", "Piggy", "Self Play", "Visuals", "Movement", "Audio", "Misc", "Info" }) do
-	TabRefs[name] = wrapTab(Window:AddTab({ Title = name, Icon = "" }))
+-- key (used by the feature code) -> displayed tab title, in display order
+local TAB_DEFS = {
+	{ "Info", "Home" },
+	{ "Auto Farm", "Automation" },
+	{ "Survivor", "Survivor" },
+	{ "Piggy", "Piggy" },
+	{ "Visuals", "ESP" },
+	{ "Movement", "Movement" },
+	{ "Misc", "Utilities" },
+	{ "Audio", "Music" },
+	{ "UI Settings", "Appearance" },
+}
+
+local TabRefs = {}
+for _, def in ipairs(TAB_DEFS) do
+	TabRefs[def[1]] = wrapTab(Window:AddTab({ Title = def[2], Icon = "" }))
 end
 
+-- Sections: every control below lives in one of these.
+local SEC = {}
+local SECTION_DEFS = {
+	{ "home_welcome", "Info", "Welcome" },
+	{ "home_guide", "Info", "Guide" },
+	{ "home_community", "Info", "Community" },
+	{ "home_soon", "Info", "Coming Soon" },
+	{ "farm_menu", "Auto Farm", "Menu Clicker" },
+	{ "farm_escape", "Auto Farm", "Escape" },
+	{ "farm_teleport", "Auto Farm", "Teleport" },
+	{ "surv_traps", "Survivor", "Traps" },
+	{ "surv_items", "Survivor", "Items" },
+	{ "surv_infected", "Survivor", "Infected" },
+	{ "piggy_role", "Piggy", "Role" },
+	{ "piggy_combat", "Piggy", "Combat" },
+	{ "piggy_awareness", "Piggy", "Awareness" },
+	{ "esp_targets", "Visuals", "Targets" },
+	{ "esp_style", "Visuals", "Style" },
+	{ "esp_lighting", "Visuals", "Lighting" },
+	{ "move_flight", "Movement", "Flight" },
+	{ "move_character", "Movement", "Character" },
+	{ "move_camera", "Movement", "Camera" },
+	{ "util_map", "Misc", "Map" },
+	{ "util_session", "Misc", "Session" },
+	{ "music_player", "Audio", "Player" },
+	{ "music_custom", "Audio", "Custom Songs" },
+	{ "look_theme", "UI Settings", "Theme" },
+	{ "look_overlay", "UI Settings", "Overlay" },
+}
+for _, d in ipairs(SECTION_DEFS) do
+	SEC[d[1]] = TabRefs[d[2]]:Section(d[3])
+end
+
+local uiSettings = {
+	NotifyEnabled = true,
+	NotifyDuration = 3,
+	OverlayTextSize = 14,
+	OverlayFont = 2,
+	BoxThickness = 1,
+	TracerThickness = 1,
+}
+
 local function notify(title, content, duration)
-	Fluent:Notify({ Title = title, Content = content, Duration = duration or 3 })
+	if not uiSettings.NotifyEnabled then return end
+	Fluent:Notify({ Title = title, Content = content, Duration = duration or uiSettings.NotifyDuration })
 end
 
 local function getCharacter()
@@ -149,11 +211,56 @@ local function hasEnemyValue(inst)
 	return enemy ~= nil and enemy:IsA("BoolValue")
 end
 
+local Roles = {}
+
+-- A player is in a round when their model contains an IntValue named "Energy".
+function Roles.modelInRound(model)
+	if not model then return false end
+	local energy = model:FindFirstChild("Energy", true)
+	return energy ~= nil and energy:IsA("IntValue")
+end
+
+function Roles.playerInRound(plr)
+	return Roles.modelInRound(plr.Character)
+end
+
+-- Ghost players have the Enemy value (so they are not survivors) plus a
+-- Ghost value. They are shown as Ghost and are skipped by survivor and
+-- infected highlights and by Auto Kill.
+function Roles.hasGhost(inst)
+	if not inst then return false end
+	local ghost = inst:FindFirstChild("Ghost", true)
+	return ghost ~= nil and ghost:IsA("BoolValue")
+end
+
+function Roles.isGhost(plr)
+	if not plr or not plr.Character then return false end
+	return Roles.hasGhost(plr.Character)
+end
+
+Roles.infectedNpcs = setmetatable({}, { __mode = "k" })
+
+-- Infected NPC rules. Checked on Models with a Humanoid that are inside the
+-- current map. An NPC with an Enemy value is infected, unless it also has a
+-- StringValue named ToolRequired (any content), in which case it is safe.
+function Roles.hasToolRequired(model)
+	local v = model:FindFirstChild("ToolRequired", true)
+	return v ~= nil and v:IsA("StringValue")
+end
+
+function Roles.isInfectedNpc(model)
+	if not model:IsA("Model") then return false end
+	if model.Name == "MainMenuScreen" or model:FindFirstAncestor("MainMenuScreen") then return false end
+	if Players:GetPlayerFromCharacter(model) then return false end
+	-- Enemy marks an NPC as infected. An NPC that also has ToolRequired is safe.
+	return hasEnemyValue(model) and not Roles.hasToolRequired(model)
+end
+
+-- Only the character model is checked. The Player object also contains the
+-- PlayerGui, which can hold preview models with their own Enemy values.
 local function isPlayerPiggy(plr)
-	if not plr then return false end
-	if hasEnemyValue(plr) then return true end
-	if plr.Character and hasEnemyValue(plr.Character) then return true end
-	return false
+	if not plr or not plr.Character then return false end
+	return hasEnemyValue(plr.Character)
 end
 
 local MAP_NAMES = {
@@ -184,6 +291,7 @@ local MAP_NAMES = {
 	Camp = true,
 	Lab = true,
 
+	Silverpeak = true, -- Book 1 event map
 	Heist = true,
 	Distraction = true,
 	Breakout = true,
@@ -258,14 +366,9 @@ local MiscTab = TabRefs["Misc"]
 
 local deleteKillBricks = false
 local killBrickToggle
-local KILLBRICK_MAP = "House"
-
-local function killBricksSupported()
-	return currentMap ~= nil and currentMap.Name == KILLBRICK_MAP
-end
 
 local function killBricksActive()
-	return deleteKillBricks and killBricksSupported()
+	return deleteKillBricks
 end
 
 local function isKillBrick(part)
@@ -306,10 +409,35 @@ local function isKillBrick(part)
 	return false
 end
 
+-- A green glowing part: green color plus Neon material or a light child.
+local function isGreenGlowing(part)
+	if not part:IsA("BasePart") then return false end
+	local c = part.Color
+	local isGreen = c.G > 0.5 and c.G > c.R + 0.2 and c.G > c.B + 0.2
+	if not isGreen then return false end
+	return part.Material == Enum.Material.Neon or part:FindFirstChildWhichIsA("Light") ~= nil
+end
+
+local function hasTriggerOrScript(part)
+	return part:FindFirstChildWhichIsA("TouchTransmitter") ~= nil
+		or part:FindFirstChildWhichIsA("BaseScript") ~= nil
+end
+
+local function shouldDeleteKillPart(part)
+	if not part:IsA("BasePart") then return false end
+	local model = part:FindFirstAncestorOfClass("Model")
+	if model and Players:GetPlayerFromCharacter(model) then return false end
+	local piggyFolder = workspace:FindFirstChild("PiggyNPC")
+	if piggyFolder and part:IsDescendantOf(piggyFolder) then return false end
+
+	if isKillBrick(part) then return true end
+	return isGreenGlowing(part) and hasTriggerOrScript(part)
+end
+
 local function removeAllKillBricks()
 	local removed = 0
 	for _, inst in ipairs(workspace:GetDescendants()) do
-		if isKillBrick(inst) then
+		if shouldDeleteKillPart(inst) then
 			pcall(function() inst:Destroy() end)
 			removed += 1
 		end
@@ -324,33 +452,42 @@ local function checkKillBrickInstance(inst)
 	elseif inst.Parent and inst.Parent:IsA("BasePart") then
 		candidate = inst.Parent
 	end
-	if candidate and candidate.Parent and isKillBrick(candidate) then
+	if candidate and candidate.Parent and shouldDeleteKillPart(candidate) then
 		pcall(candidate.Destroy, candidate)
 	end
 end
 
+-- Parts usually get their touch transmitter or script a moment after they
+-- are added, so the check is deferred one frame.
 workspace.DescendantAdded:Connect(function(inst)
 	if killBricksActive() then
-		checkKillBrickInstance(inst)
+		task.defer(checkKillBrickInstance, inst)
+	end
+end)
+
+task.spawn(function()
+	while true do
+		if killBricksActive() then
+			pcall(removeAllKillBricks)
+		end
+		task.wait(1)
 	end
 end)
 
 table.insert(mapChangedCallbacks, function(map)
 	if not deleteKillBricks then return end
-	if map and map.Name == KILLBRICK_MAP then
-		removeAllKillBricks()
-		task.delay(2, function()
-			if killBricksActive() then removeAllKillBricks() end
-		end)
-		notify("Misc", "House map loaded. Kill brick deletion resumed.")
-	elseif map then
-		notify("Misc", "Error: the current map isn't supported. Kill brick deletion is paused until the House map loads.", 5)
+	removeAllKillBricks()
+	task.delay(2, function()
+		if killBricksActive() then removeAllKillBricks() end
+	end)
+	if map then
+		notify("Utilities", "Map changed to " .. map.Name .. ". Kill bricks and green triggers cleared.")
 	end
 end)
 
 
 
-killBrickToggle = MiscTab:Toggle({
+killBrickToggle = SEC.util_map:Toggle({
 	Title = "Delete Kill Bricks",
 	Value = false,
 	Callback = function(v)
@@ -358,16 +495,9 @@ killBrickToggle = MiscTab:Toggle({
 			deleteKillBricks = false
 			return
 		end
-		if not killBricksSupported() then
-			deleteKillBricks = false
-			local mapName = currentMap and currentMap.Name or "none"
-			notify("Misc", "Error: the current map isn't supported (current: " .. mapName .. "). Delete Kill Bricks only works on the House map.", 6)
-			pcall(function() killBrickToggle:Set(false) end)
-			return
-		end
 		deleteKillBricks = true
 		local count = removeAllKillBricks()
-		notify("Misc", "Deleted " .. count .. " kill brick(s). New ones are removed as they appear.")
+		notify("Utilities", "Deleted " .. count .. " kill brick / green trigger part(s). New ones are removed as they appear.")
 	end,
 })
 
@@ -407,7 +537,7 @@ task.spawn(function()
 	end
 end)
 
-MiscTab:Toggle({
+SEC.util_session:Toggle({
 	Title = "Anti-AFK",
 	Value = false,
 	Callback = function(v)
@@ -420,14 +550,14 @@ MiscTab:Toggle({
 	end,
 })
 
-MiscTab:Button({
+SEC.util_session:Button({
 	Title = "Reset Character",
 	Callback = function()
 		local _, hum = getCharacter()
 		if hum then
 			hum.Health = 0
 		else
-			notify("Misc", "Character not found.")
+			notify("Utilities", "Character not found.")
 		end
 	end,
 })
@@ -624,25 +754,55 @@ end)
 
 
 
-FarmTab:Toggle({
+local autoEscapeLimitless = false
+
+task.spawn(function()
+	while true do
+		if autoEscapeLimitless then
+			local exitPart = findOpenExitPart()
+			if exitPart then
+				local char, hum, hrp = getCharacter()
+				if char and hum and hrp and hum.Health > 0 then
+					char:PivotTo(CFrame.new(exitPart.Position))
+					hrp.AssemblyLinearVelocity = Vector3.zero
+					hrp.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+		end
+		task.wait(0.1)
+	end
+end)
+
+SEC.farm_escape:Toggle({
+	Title = "Auto Escape (Limitless)",
+	Value = false,
+	Callback = function(v)
+		autoEscapeLimitless = v
+		if v then
+			notify("Auto Escape", "Limitless on: teleporting to the exit every 0.1s until turned off.", 4)
+		end
+	end,
+})
+
+SEC.farm_menu:Toggle({
 	Title = "Auto Play",
 	Value = false,
 	Callback = function(v) autoPlay = v end,
 })
 
-FarmTab:Toggle({
+SEC.farm_menu:Toggle({
 	Title = "Auto Skip",
 	Value = false,
 	Callback = function(v) autoSkip = v end,
 })
 
-SurvivorTabForEscape:Toggle({
+SEC.farm_escape:Toggle({
 	Title = "Auto Escape",
 	Value = false,
 	Callback = function(v) autoEscape = v end,
 })
 
-FarmTab:Dropdown({
+SEC.farm_menu:Dropdown({
 	Title = "Click Method",
 	Values = { "All methods", "Signals only", "Selection + Enter only", "Real click only" },
 	Value = "All methods",
@@ -651,8 +811,8 @@ FarmTab:Dropdown({
 	end,
 })
 
-FarmTab:Toggle({
-	Title = "Press Hidden Buttons",
+SEC.farm_menu:Toggle({
+	Title = "Include Hidden Buttons",
 	Value = false,
 	Callback = function(v) ignoreVisibility = v end,
 })
@@ -709,14 +869,14 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	end
 end)
 
-FarmTab:Toggle({
-	Title = "Select Mode",
+SEC.farm_teleport:Toggle({
+	Title = "Target Picker",
 	Value = false,
 	Callback = function(v) selectMode = v end,
 })
 
-FarmTab:Button({
-	Title = "Confirm Selection",
+SEC.farm_teleport:Button({
+	Title = "Set Teleport Target",
 	Callback = function()
 		if not selectedPart or not selectedPart.Parent then
 			notify("Teleport", "Select a part first.")
@@ -727,7 +887,7 @@ FarmTab:Button({
 	end,
 })
 
-FarmTab:Button({
+SEC.farm_teleport:Button({
 	Title = "Teleport Once",
 	Callback = function()
 		if not confirmedPart then
@@ -738,8 +898,8 @@ FarmTab:Button({
 	end,
 })
 
-tpToggle = FarmTab:Toggle({
-	Title = "Nonstop Teleport",
+tpToggle = SEC.farm_teleport:Toggle({
+	Title = "Continuous Teleport",
 	Value = false,
 	Callback = function(v)
 		tpLooping = v
@@ -767,15 +927,15 @@ tpToggle = FarmTab:Toggle({
 	end,
 })
 
-FarmTab:Slider({
-	Title = "Nonstop Interval",
+SEC.farm_teleport:Slider({
+	Title = "Teleport Interval",
 	Value = { Min = 0.01, Max = 1, Default = tpInterval },
 	Step = 0.01,
 	Callback = function(v) tpInterval = v end,
 })
 
-FarmTab:Button({
-	Title = "Clear Selection",
+SEC.farm_teleport:Button({
+	Title = "Clear Target",
 	Callback = function()
 		tpToggle:Set(false)
 		clearHighlight()
@@ -899,14 +1059,14 @@ end)
 
 
 
-SurvivorTab:Toggle({
-	Title = "Auto Fling & Delete",
+SEC.surv_infected:Toggle({
+	Title = "Auto Fling Infected",
 	Value = false,
 	Callback = function(v) autoKill = v end,
 })
 
-SurvivorTab:Button({
-	Title = "Fling & Delete Once",
+SEC.surv_infected:Button({
+	Title = "Fling Infected Now",
 	Callback = function()
 		if not workspace:FindFirstChild("PiggyNPC") then
 			notify("Survivor", "No PiggyNPC folder found.")
@@ -918,7 +1078,7 @@ SurvivorTab:Button({
 
 
 
-SurvivorTab:Slider({
+SEC.surv_infected:Slider({
 	Title = "Fling Power",
 	Value = { Min = 100, Max = 3000, Default = flingPower },
 	Step = 50,
@@ -931,10 +1091,10 @@ local PiggyTab = TabRefs["Piggy"]
 
 do
 
-local SelfPlayTab = TabRefs["Self Play"]
+local SelfPlayTab = SEC.home_soon
 
-SelfPlayTab:Paragraph({
-	Title = "Self Play",
+SEC.home_soon:Paragraph({
+	Title = "Coming Soon",
 	Desc = "Self Play is currently in development and will be available in a future update. Stay tuned!",
 })
 
@@ -1119,7 +1279,7 @@ end)
 
 
 
-flyToggle = MoveTab:Toggle({
+flyToggle = SEC.move_flight:Toggle({
 	Title = "Fly",
 	Value = false,
 	Callback = function(v)
@@ -1133,15 +1293,15 @@ flyToggle = MoveTab:Toggle({
 	end,
 })
 
-MoveTab:Keybind({
-	Title = "Fly Keybind",
+SEC.move_flight:Keybind({
+	Title = "Fly Hotkey",
 	Value = "P",
 	Callback = function()
 		flyToggle:Set(not flying)
 	end,
 })
 
-MoveTab:Toggle({
+SEC.move_flight:Toggle({
 	Title = "Noclip While Flying",
 	Value = true,
 	Callback = function(v)
@@ -1152,28 +1312,28 @@ MoveTab:Toggle({
 	end,
 })
 
-MoveTab:Slider({
+SEC.move_flight:Slider({
 	Title = "Fly Speed",
 	Value = { Min = 10, Max = 300, Default = flySpeed },
 	Step = 5,
 	Callback = function(v) flySpeed = v end,
 })
 
-MoveTab:Slider({
+SEC.move_flight:Slider({
 	Title = "Boost Multiplier",
 	Value = { Min = 1, Max = 6, Default = boostMultiplier },
 	Step = 0.5,
 	Callback = function(v) boostMultiplier = v end,
 })
 
-MoveTab:Paragraph({
+SEC.move_flight:Paragraph({
 	Title = "Controls",
 	Desc = "W/A/S/D to move, Space to rise, Ctrl to descend, hold Shift to boost.",
 })
 
 
 
-MoveTab:Slider({
+SEC.move_character:Slider({
 	Title = "Walk Speed",
 	Value = { Min = 0, Max = 100, Default = walkSpeed },
 	Step = 1,
@@ -1183,7 +1343,7 @@ MoveTab:Slider({
 	end,
 })
 
-MoveTab:Slider({
+SEC.move_character:Slider({
 	Title = "Jump Power",
 	Value = { Min = 0, Max = 200, Default = jumpPower },
 	Step = 5,
@@ -1193,7 +1353,7 @@ MoveTab:Slider({
 	end,
 })
 
-MoveTab:Toggle({
+SEC.move_character:Toggle({
 	Title = "Allow Jumping",
 	Value = true,
 	Callback = function(v)
@@ -1204,7 +1364,7 @@ MoveTab:Toggle({
 
 
 
-MoveTab:Toggle({
+SEC.move_camera:Toggle({
 	Title = "First Person View",
 	Value = false,
 	Callback = function(v)
@@ -1213,7 +1373,7 @@ MoveTab:Toggle({
 	end,
 })
 
-MoveTab:Slider({
+SEC.move_camera:Slider({
 	Title = "Field of View",
 	Value = { Min = 30, Max = 120, Default = fieldOfView },
 	Step = 1,
@@ -1295,10 +1455,136 @@ local deleteTraps = false
 local trapConnection = nil
 local trapLoopId = 0
 
-local function isTrapInstance(inst)
-	return TRAP_NAMES[inst.Name] == true
-		and (inst:IsA("Model") or inst:IsA("BasePart"))
-		and not (player.Character and inst:IsDescendantOf(player.Character))
+local Trap = {}
+
+-- A trap is identified in two ways:
+--   1. Its name contains "trap" (or is in the known trap list).
+--   2. Its structure (the names and classes of every part inside it) closely
+--      matches a trap template in ReplicatedStorage.Assets.Abilities_Viewport.
+--      Traps are custom models built from parts and meshes, so mesh IDs alone
+--      are not enough. Only templates whose own name is a trap are used, so
+--      survivor abilities stored in the same folder are never matched.
+-- Anything inside MainMenuScreen is ignored; it holds display dummies.
+Trap.MAX_DESCENDANTS = 300
+Trap.MIN_PARTS = 3
+Trap.MIN_SCORE = 0.75
+Trap.sigs = {}                 -- array of { name, set, n }
+Trap.cache = setmetatable({}, { __mode = "k" })
+Trap.lastBuild = -math.huge
+
+function Trap.isName(name)
+	if TRAP_NAMES[name] then return true end
+	return string.find(string.lower(name), "trap", 1, true) ~= nil
+end
+
+function Trap.inMainMenu(inst)
+	return inst.Name == "MainMenuScreen" or inst:FindFirstAncestor("MainMenuScreen") ~= nil
+end
+
+function Trap.findFolder()
+	local ok, found = pcall(function()
+		local assets = ReplicatedStorage:FindFirstChild("Assets")
+		return (assets and assets:FindFirstChild("Abilities_Viewport"))
+			or ReplicatedStorage:FindFirstChild("Abilities_Viewport", true)
+	end)
+	return ok and found or nil
+end
+
+-- Set of "ClassName/Name" keys for an object and everything inside it.
+-- Returns nil when the object is too large to be a trap.
+function Trap.signature(inst)
+	local set, keys, total = {}, 0, 0
+	local function add(d)
+		total += 1
+		if total > Trap.MAX_DESCENDANTS then return false end
+		local key = d.ClassName .. "/" .. d.Name
+		if not set[key] then
+			set[key] = true
+			keys += 1
+		end
+		return true
+	end
+
+	if not add(inst) then return nil end
+	for _, d in ipairs(inst:GetDescendants()) do
+		if not add(d) then return nil end
+	end
+	return { set = set, n = keys }
+end
+
+-- How alike two signatures are, from 0 (nothing shared) to 1 (identical).
+local function similarity(a, b)
+	local small, large = a, b
+	if a.n > b.n then small, large = b, a end
+	local shared = 0
+	for k in pairs(small.set) do
+		if large.set[k] then shared += 1 end
+	end
+	return shared / (a.n + b.n - shared)
+end
+
+function Trap.rebuild()
+	local list = {}
+	local folder = Trap.findFolder()
+	if folder then
+		for _, t in ipairs(folder:GetChildren()) do
+			if Trap.isName(t.Name) then
+				local sig = Trap.signature(t)
+				if sig and sig.n >= Trap.MIN_PARTS then
+					table.insert(list, { name = t.Name, set = sig.set, n = sig.n })
+				end
+			end
+		end
+	end
+	Trap.sigs = list
+	return #list
+end
+
+-- Returns the trap's display name if the object is a trap, otherwise nil.
+function Trap.match(inst)
+	if not (inst:IsA("Model") or inst:IsA("BasePart")) then return nil end
+	if Trap.inMainMenu(inst) then return nil end
+	if Trap.isName(inst.Name) then return inst.Name end
+	if #Trap.sigs == 0 then return nil end
+
+	-- Parts inside a model are covered by the model itself.
+	if inst:IsA("BasePart") and inst.Parent and inst.Parent:IsA("Model") then return nil end
+
+	local now = os.clock()
+	local cached = Trap.cache[inst]
+	if cached and (cached.name or now - cached.t < 3) then
+		return cached.name
+	end
+
+	local name = nil
+	local sig = Trap.signature(inst)
+	if sig and sig.n >= Trap.MIN_PARTS then
+		local best = 0
+		for _, t in ipairs(Trap.sigs) do
+			local score = similarity(sig, t)
+			if score >= Trap.MIN_SCORE and score > best then
+				best = score
+				name = t.name
+			end
+		end
+	end
+
+	Trap.cache[inst] = { name = name, t = now }
+	return name
+end
+
+-- Label to show above a trap. Uses the template name when the trap was matched
+-- by structure, so encrypted map names still show a readable name.
+function Trap.label(inst)
+	local cached = Trap.cache[inst]
+	if cached and cached.name then return cached.name end
+	return inst.Name
+end
+
+function Trap.isInstance(inst)
+	if not (inst:IsA("Model") or inst:IsA("BasePart")) then return false end
+	if player.Character and inst:IsDescendantOf(player.Character) then return false end
+	return Trap.match(inst) ~= nil
 end
 
 local function destroyTrap(inst)
@@ -1309,7 +1595,7 @@ end
 local function removeAllTraps()
 	local removed = 0
 	for _, inst in ipairs(workspace:GetDescendants()) do
-		if isTrapInstance(inst) and destroyTrap(inst) then
+		if Trap.isInstance(inst) and destroyTrap(inst) then
 			removed += 1
 		end
 	end
@@ -1329,7 +1615,7 @@ local function startTrapMonitor()
 	local myId = trapLoopId
 
 	trapConnection = workspace.DescendantAdded:Connect(function(inst)
-		if deleteTraps and isTrapInstance(inst) then
+		if deleteTraps and Trap.isInstance(inst) then
 			destroyTrap(inst)
 		end
 	end)
@@ -1344,8 +1630,8 @@ local function startTrapMonitor()
 	end)
 end
 
-TabRefs["Survivor"]:Toggle({
-	Title = "Delete Traps",
+SEC.surv_traps:Toggle({
+	Title = "Auto Delete Traps",
 	Value = false,
 	Callback = function(v)
 		deleteTraps = v
@@ -1359,11 +1645,26 @@ TabRefs["Survivor"]:Toggle({
 	end,
 })
 
-TabRefs["Survivor"]:Button({
-	Title = "Delete Traps Once",
+SEC.surv_traps:Button({
+	Title = "Delete Traps Now",
 	Callback = function()
 		local count = removeAllTraps()
 		notify("Survivor", "Deleted " .. count .. " trap(s).")
+	end,
+})
+
+SEC.surv_traps:Button({
+	Title = "Show Trap Templates",
+	Desc = "Lists the trap templates found in Assets > Abilities_Viewport.",
+	Callback = function()
+		local n = Trap.rebuild()
+		local names = {}
+		for _, t in ipairs(Trap.sigs) do
+			table.insert(names, t.name)
+		end
+		table.sort(names)
+		print("[Stillhaven] Trap templates (" .. n .. "): " .. table.concat(names, ", "))
+		notify("Traps", n .. " trap template(s) found. Names are printed to the console.", 6)
 	end,
 })
 
@@ -1374,10 +1675,14 @@ local visFriendlyNpcs = false
 local visBots = false
 local visTraps = false
 local visTrapNames = false
+local visTracers = false
 local visObjects = false
 local visNames = false
 local visFilter = "All"
-local highlightStyle = "Highlight Mode"
+local useHighlight = true
+local useBox = true
+local boxStyle = "Corner"
+local tracerOrigin = "Bottom"
 
 local ONE_TIME_USE = "One Time Use"
 local MULTI_USE = "Multi Use"
@@ -1507,9 +1812,24 @@ local function piggyModels()
 	return out
 end
 
+-- Names (lowercase, substring match) that count as ammo.
+local AMMO_KEYWORDS = { "ammo", "snowball", "snowboll" }
+
+local function isAmmoText(text)
+	for _, k in ipairs(AMMO_KEYWORDS) do
+		if string.find(text, k, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
 local function buildInfo(root)
 	local info = scanForMesh(root) or { category = "Other" }
 	info.promptName = promptNameOf(root)
+	if info.category == "Other" and isAmmoText(string.lower(root.Name .. " " .. (info.promptName or ""))) then
+		info.category = "Ammo"
+	end
 	return info
 end
 
@@ -1701,97 +2021,86 @@ local function subNameOf(inst, text)
 	return n
 end
 
-local boxGui = nil
-local activeBoxes = {}
-local boxCount = 0
-local boxConnection = nil
-local BOX_CORNERS = {}
-for _, x in ipairs({ -0.5, 0.5 }) do
-	for _, y in ipairs({ -0.5, 0.5 }) do
-		for _, z in ipairs({ -0.5, 0.5 }) do
-			table.insert(BOX_CORNERS, Vector3.new(x, y, z))
+-- ============================================================
+-- Overlay engine
+-- Boxes (Corner / Full / 3D) and tracers are drawn with the Drawing
+-- API exactly the way the WA Universal ESP draws them. Every on-screen
+-- label uses the same font and layout as the WA name text (Plex, 14px,
+-- centered, outlined) and labels are stacked so they never overlap.
+-- ============================================================
+
+local TEXT_FONT = 2
+local TEXT_SIZE = 14
+local LINE_H = TEXT_SIZE + 2
+local BOX_THICKNESS = 1
+local TRACER_THICKNESS = 1
+
+local overlayBoxes = {}
+local overlayTracers = {}
+local overlayLabels = {}
+
+local CORNER_OFFSETS = {
+	Vector3.new(-1, 1, -1),
+	Vector3.new(1, 1, -1),
+	Vector3.new(1, -1, -1),
+	Vector3.new(-1, -1, -1),
+	Vector3.new(-1, 1, 1),
+	Vector3.new(1, 1, 1),
+	Vector3.new(1, -1, 1),
+	Vector3.new(-1, -1, 1),
+}
+
+local THREED_EDGES = {
+	{ 1, 2 }, { 2, 3 }, { 3, 4 }, { 4, 1 },
+	{ 5, 6 }, { 6, 7 }, { 7, 8 }, { 8, 5 },
+	{ 1, 5 }, { 2, 6 }, { 3, 7 }, { 4, 8 },
+}
+
+local function getBounds(target)
+	if target:IsA("Model") then
+		local ok, cf, size = pcall(target.GetBoundingBox, target)
+		if ok and cf then
+			return cf, size
 		end
+		return nil
+	elseif target:IsA("BasePart") then
+		return target.CFrame, target.Size
 	end
+	return nil
 end
 
-local function tryParentGui(gui, parent)
-	if not parent then return false end
-	local ok = pcall(function() gui.Parent = parent end)
-	return ok and gui.Parent == parent
+local function isCharacterLike(target)
+	return target:IsA("Model") and target:FindFirstChildOfClass("Humanoid") ~= nil
 end
 
-local function getBoxGui()
-	if boxGui and boxGui.Parent then return boxGui end
-	local gui = Instance.new("ScreenGui")
-	gui.Name = "StillhavenBoxes"
-	gui.ResetOnSpawn = false
-	gui.IgnoreGuiInset = true
-	gui.DisplayOrder = 10
-	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-
-	local candidates = {}
-	if typeof(gethui) == "function" then
-		local ok, h = pcall(gethui)
-		if ok and h then table.insert(candidates, h) end
-	end
-	table.insert(candidates, game:GetService("CoreGui"))
-	table.insert(candidates, player:FindFirstChildOfClass("PlayerGui"))
-
-	for _, parent in ipairs(candidates) do
-		if tryParentGui(gui, parent) then break end
-	end
-	boxGui = gui
-	return gui
+local function cornerWorld(cf, size, o)
+	return cf:PointToWorldSpace(Vector3.new(o.X * size.X / 2, o.Y * size.Y / 2, o.Z * size.Z / 2))
 end
 
-local function makeBoxLabel(parent, text, color, size, font, anchor, position, align)
-	local l = Instance.new("TextLabel")
-	l.BackgroundTransparency = 1
-	l.AutomaticSize = Enum.AutomaticSize.XY
-	l.Size = UDim2.new()
-	l.AnchorPoint = anchor
-	l.Position = position
-	l.Text = text
-	l.TextColor3 = color
-	l.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-	l.TextStrokeTransparency = 0.4
-	l.Font = font
-	l.TextSize = size
-	l.TextXAlignment = align
-	l.TextWrapped = false
-	l.Parent = parent
-	return l
-end
+-- Screen rectangle for a target. Characters use the WA proportions
+-- (width = 65% of height, centered on the body). Other objects use the
+-- min/max of their projected corners so flat plates and small items fit.
+local function getScreenRect(target, cf, size)
+	local cam = workspace.CurrentCamera
 
-local function updateBox(box, cam)
-	local target, part = box.target, box.part
-	if not (target.Parent and part.Parent) then
-		box.frame.Visible = false
-		return
-	end
+	if isCharacterLike(target) then
+		local topP = cam:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(0, size.Y / 2, 0)))
+		local botP = cam:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(0, -size.Y / 2, 0)))
+		if topP.Z <= 0 or botP.Z <= 0 then return nil end
 
-	local cf, size
-	if box.isModel then
-		local now = os.clock()
-		if now >= box.nextBounds then
-			box.nextBounds = now + 0.3
-			local ok, bbCF, bbSize = pcall(target.GetBoundingBox, target)
-			if ok then
-				box.offset = part.CFrame:ToObjectSpace(bbCF)
-				box.size = bbSize
-			end
-		end
-		cf = part.CFrame * box.offset
-		size = box.size
-	else
-		cf = part.CFrame
-		size = part.Size
+		local top = math.min(topP.Y, botP.Y)
+		local bottom = math.max(topP.Y, botP.Y)
+		local h = bottom - top
+		if h < 4 then return nil end
+
+		local w = h * 0.65
+		return { cx = topP.X, x = topP.X - w / 2, w = w, top = top, bottom = bottom }
 	end
 
 	local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
 	local any = false
-	for _, c in ipairs(BOX_CORNERS) do
-		local p = cam:WorldToViewportPoint(cf:PointToWorldSpace(size * c))
+	for _, o in ipairs(CORNER_OFFSETS) do
+		local p = cam:WorldToViewportPoint(cornerWorld(cf, size, o))
 		if p.Z > 0 then
 			any = true
 			if p.X < minX then minX = p.X end
@@ -1800,101 +2109,323 @@ local function updateBox(box, cam)
 			if p.Y > maxY then maxY = p.Y end
 		end
 	end
+	if not any then return nil end
 
-	if not any then
-		box.frame.Visible = false
+	local w = math.max(maxX - minX, 4)
+	local h = math.max(maxY - minY, 4)
+	return { cx = (minX + maxX) / 2, x = minX, w = w, top = minY, bottom = minY + h }
+end
+
+local function setLine(line, a, b)
+	line.From = a
+	line.To = b
+	line.Visible = true
+end
+
+local function hideLines(lines, from)
+	for i = from or 1, #lines do
+		lines[i].Visible = false
+	end
+end
+
+local function drawBox(box)
+	local target = box.target
+	local lines = box.lines
+
+	if not target.Parent then
+		hideLines(lines)
 		return
 	end
 
-	local pad = box.pad
-	box.frame.Position = UDim2.fromOffset(minX - pad, minY - pad)
-	box.frame.Size = UDim2.fromOffset(math.max(maxX - minX, 4) + pad * 2, math.max(maxY - minY, 4) + pad * 2)
-	box.frame.Visible = true
+	local cf, size = getBounds(target)
+	if not cf then
+		hideLines(lines)
+		return
+	end
+
+	local cam = workspace.CurrentCamera
+
+	if boxStyle == "3D" then
+		local pts = {}
+		for i, o in ipairs(CORNER_OFFSETS) do
+			local p = cam:WorldToViewportPoint(cornerWorld(cf, size, o))
+			if p.Z <= 0 then
+				hideLines(lines)
+				return
+			end
+			pts[i] = Vector2.new(p.X, p.Y)
+		end
+		for i, e in ipairs(THREED_EDGES) do
+			setLine(lines[i], pts[e[1]], pts[e[2]])
+		end
+		return
+	end
+
+	local r = getScreenRect(target, cf, size)
+	if not r then
+		hideLines(lines)
+		return
+	end
+
+	local x0, x1 = r.x, r.x + r.w
+	local y0, y1 = r.top, r.bottom
+
+	if boxStyle == "Full" then
+		setLine(lines[1], Vector2.new(x0, y0), Vector2.new(x1, y0))
+		setLine(lines[2], Vector2.new(x1, y0), Vector2.new(x1, y1))
+		setLine(lines[3], Vector2.new(x1, y1), Vector2.new(x0, y1))
+		setLine(lines[4], Vector2.new(x0, y1), Vector2.new(x0, y0))
+		hideLines(lines, 5)
+		return
+	end
+
+	-- Corner (default)
+	local cs = r.w * 0.2
+	setLine(lines[1], Vector2.new(x0, y0), Vector2.new(x0 + cs, y0))
+	setLine(lines[2], Vector2.new(x0, y0), Vector2.new(x0, y0 + cs))
+	setLine(lines[3], Vector2.new(x1, y0), Vector2.new(x1 - cs, y0))
+	setLine(lines[4], Vector2.new(x1, y0), Vector2.new(x1, y0 + cs))
+	setLine(lines[5], Vector2.new(x0, y1), Vector2.new(x0 + cs, y1))
+	setLine(lines[6], Vector2.new(x0, y1), Vector2.new(x0, y1 - cs))
+	setLine(lines[7], Vector2.new(x1, y1), Vector2.new(x1 - cs, y1))
+	setLine(lines[8], Vector2.new(x1, y1), Vector2.new(x1, y1 - cs))
+	hideLines(lines, 9)
 end
 
-local function startBoxLoop()
-	if boxConnection then return end
-	boxConnection = RunService.RenderStepped:Connect(function()
-		local cam = workspace.CurrentCamera
-		if not cam then return end
-		for box in pairs(activeBoxes) do
-			local ok = pcall(updateBox, box, cam)
-			if not ok then box.frame.Visible = false end
-		end
-	end)
+local function tracerOriginPoint()
+	local vs = workspace.CurrentCamera.ViewportSize
+	if tracerOrigin == "Top" then
+		return Vector2.new(vs.X / 2, 0)
+	elseif tracerOrigin == "Mouse" then
+		return UserInputService:GetMouseLocation()
+	elseif tracerOrigin == "Center" then
+		return Vector2.new(vs.X / 2, vs.Y / 2)
+	end
+	return Vector2.new(vs.X / 2, vs.Y)
 end
 
-local function createBox(target, part, color, opts)
-	opts = opts or {}
+local function drawTracer(tr)
+	local line = tr.line
+	local target = tr.target
 
-	local frame = Instance.new("Frame")
-	frame.Name = "StillhavenBox"
-	frame.BackgroundTransparency = 1
-	frame.BorderSizePixel = 0
-	frame.Visible = false
-
-	if opts.stroke then
-		local stroke = Instance.new("UIStroke")
-		stroke.Color = color
-		stroke.Thickness = 1.5
-		stroke.LineJoinMode = Enum.LineJoinMode.Miter
-		stroke.Parent = frame
+	if not target.Parent then
+		line.Visible = false
+		return
 	end
 
-	if opts.top and opts.top ~= "" then
-		makeBoxLabel(frame, opts.top, color, 12, Enum.Font.GothamBold,
-			Vector2.new(0, 1), UDim2.new(0, 0, 0, -2), Enum.TextXAlignment.Left)
-	end
-	if opts.sub and opts.sub ~= "" then
-		makeBoxLabel(frame, opts.sub, Color3.fromRGB(225, 225, 225), 10, Enum.Font.Gotham,
-			Vector2.new(0.5, 0), UDim2.new(0.5, 0, 1, 2), Enum.TextXAlignment.Center)
+	local cf = getBounds(target)
+	if not cf then
+		line.Visible = false
+		return
 	end
 
-	local sideLabel = nil
-	if opts.side and opts.side ~= "" then
-		sideLabel = makeBoxLabel(frame, opts.side, Color3.fromRGB(235, 235, 235), 11, Enum.Font.GothamMedium,
-			Vector2.new(0, 0.5), UDim2.new(1, 4, 0.5, 0), Enum.TextXAlignment.Left)
+	local p = workspace.CurrentCamera:WorldToViewportPoint(cf.Position)
+	if p.Z <= 0 then
+		line.Visible = false
+		return
 	end
 
-	frame.Parent = getBoxGui()
+	line.From = tracerOriginPoint()
+	line.To = Vector2.new(p.X, p.Y)
+	line.Visible = true
+end
 
-	local box = {
-		sideLabel = sideLabel,
-		alive = true,
-		target = target,
-		part = part,
-		frame = frame,
-		isModel = target:IsA("Model"),
-		offset = CFrame.new(),
-		size = Vector3.one,
-		nextBounds = 0,
-		pad = opts.pad or 0,
-	}
-
-	function box:SetSide(text)
-		if self.sideLabel and self.sideLabel.Text ~= text then
-			self.sideLabel.Text = text
-		end
+local function newBox(target, color)
+	local lines = {}
+	for i = 1, 12 do
+		local l = Drawing.new("Line")
+		l.Thickness = BOX_THICKNESS
+		l.Color = color
+		l.Visible = false
+		lines[i] = l
 	end
+
+	local box = { alive = true, target = target, lines = lines }
 
 	function box:Destroy()
 		if not self.alive then return end
 		self.alive = false
-		activeBoxes[self] = nil
-		boxCount -= 1
-		if boxCount <= 0 and boxConnection then
-			boxConnection:Disconnect()
-			boxConnection = nil
-			boxCount = 0
+		overlayBoxes[self] = nil
+		for _, l in ipairs(self.lines) do
+			l:Remove()
 		end
-		self.frame:Destroy()
 	end
 
-	activeBoxes[box] = true
-	boxCount += 1
-	startBoxLoop()
+	overlayBoxes[box] = true
 	return box
 end
+
+local function newTracer(target, color)
+	local line = Drawing.new("Line")
+	line.Thickness = TRACER_THICKNESS
+	line.Color = color
+	line.Visible = false
+
+	local tr = { alive = true, target = target, line = line }
+
+	function tr:Destroy()
+		if not self.alive then return end
+		self.alive = false
+		overlayTracers[self] = nil
+		self.line:Remove()
+	end
+
+	overlayTracers[tr] = true
+	return tr
+end
+
+local function newLabel(target, opts)
+	local obj = Drawing.new("Text")
+	obj.Font = TEXT_FONT
+	obj.Size = TEXT_SIZE
+	obj.Center = true
+	obj.Outline = true
+	obj.Color = opts.color or Color3.fromRGB(255, 255, 255)
+	obj.Text = opts.text or ""
+	obj.Visible = false
+
+	local label = {
+		alive = true,
+		target = target,
+		anchor = opts.anchor or "top",
+		text = opts.text or "",
+		obj = obj,
+	}
+
+	function label:SetText(t)
+		if self.text ~= t then
+			self.text = t
+			self.obj.Text = t
+		end
+	end
+
+	function label:Destroy()
+		if not self.alive then return end
+		self.alive = false
+		overlayLabels[self] = nil
+		self.obj:Remove()
+	end
+
+	overlayLabels[label] = true
+	return label
+end
+
+local function labelWidth(label)
+	local ok, w = pcall(function() return label.obj.TextBounds.X end)
+	if ok and type(w) == "number" and w > 0 then
+		return w
+	end
+	return #label.text * TEXT_SIZE * 0.55
+end
+
+-- Pushes labels apart vertically when they would overlap.
+-- dir = -1 stacks upward (labels above a target), +1 stacks downward.
+local function stackLabels(list, dir)
+	table.sort(list, function(a, b)
+		if a.y ~= b.y then return a.y < b.y end
+		return a.x < b.x
+	end)
+
+	local placed = {}
+	for _, item in ipairs(list) do
+		local y = item.y
+		local moved = true
+		while moved do
+			moved = false
+			for _, p in ipairs(placed) do
+				if math.abs(p.x - item.x) < (p.w + item.w) / 2 and math.abs(p.y - y) < LINE_H then
+					y = p.y + dir * LINE_H
+					moved = true
+					break
+				end
+			end
+		end
+		item.y = y
+		table.insert(placed, { x = item.x, y = y, w = item.w })
+	end
+end
+
+local function renderOverlay()
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+
+	for box in pairs(overlayBoxes) do
+		pcall(drawBox, box)
+	end
+
+	for tr in pairs(overlayTracers) do
+		pcall(drawTracer, tr)
+	end
+
+	local groups = { top = {}, bottom = {} }
+
+	for label in pairs(overlayLabels) do
+		local shown = false
+		local target = label.target
+
+		if target.Parent then
+			local cf, size = getBounds(target)
+			if cf then
+				local r = getScreenRect(target, cf, size)
+				if r then
+					local y
+					if label.anchor == "top" then
+						y = r.top - LINE_H
+					else
+						y = r.bottom + 2
+					end
+					table.insert(groups[label.anchor], {
+						label = label,
+						x = r.cx,
+						y = y,
+						w = labelWidth(label),
+					})
+					shown = true
+				end
+			end
+		end
+
+		if not shown then
+			label.obj.Visible = false
+		end
+	end
+
+	stackLabels(groups.top, -1)
+	stackLabels(groups.bottom, 1)
+
+	for _, list in pairs(groups) do
+		for _, item in ipairs(list) do
+			item.label.obj.Position = Vector2.new(item.x, item.y)
+			item.label.obj.Visible = true
+		end
+	end
+end
+
+-- Pushes uiSettings into the overlay, including objects that already exist.
+local function applyOverlaySettings()
+	TEXT_SIZE = uiSettings.OverlayTextSize
+	LINE_H = TEXT_SIZE + 2
+	TEXT_FONT = uiSettings.OverlayFont
+	BOX_THICKNESS = uiSettings.BoxThickness
+	TRACER_THICKNESS = uiSettings.TracerThickness
+
+	for label in pairs(overlayLabels) do
+		label.obj.Size = TEXT_SIZE
+		label.obj.Font = TEXT_FONT
+	end
+	for box in pairs(overlayBoxes) do
+		for _, l in ipairs(box.lines) do
+			l.Thickness = BOX_THICKNESS
+		end
+	end
+	for tr in pairs(overlayTracers) do
+		tr.line.Thickness = TRACER_THICKNESS
+	end
+end
+
+RunService.RenderStepped:Connect(function()
+	pcall(renderOverlay)
+end)
 
 local function createHighlight(target, color, fillTransparency)
 	local h = Instance.new("Highlight")
@@ -1908,20 +2439,34 @@ local function createHighlight(target, color, fillTransparency)
 	return h
 end
 
+-- Builds whichever effects are enabled (highlight, box, or both) for a target.
 local function createEffect(target, color, fillTransparency)
-	if highlightStyle == "Box Mode" then
-		local part = findPart(target)
-		if not part then return nil end
-		return createBox(target, part, color, { stroke = true, pad = 3 })
+	local parts = {}
+	if useHighlight then
+		parts.hl = createHighlight(target, color, fillTransparency)
 	end
-	return createHighlight(target, color, fillTransparency)
+	if useBox then
+		parts.box = newBox(target, color)
+	end
+
+	local composite = { alive = true, target = target, parts = parts }
+
+	function composite:Destroy()
+		if not self.alive then return end
+		self.alive = false
+		for _, p in pairs(self.parts) do
+			p:Destroy()
+		end
+	end
+
+	return composite
 end
 
-local function effectValid(h, model, wantBox)
-	if wantBox then
-		return type(h) == "table" and h.alive and h.target == model
-	end
-	return typeof(h) == "Instance" and h.Parent == model
+local function effectValid(h, model)
+	if type(h) ~= "table" or not h.alive or h.target ~= model then return false end
+	if useHighlight and not (h.parts.hl and h.parts.hl.Parent == model) then return false end
+	if useBox and not (h.parts.box and h.parts.box.alive) then return false end
+	return true
 end
 
 local function destroyVisual(key)
@@ -1929,68 +2474,65 @@ local function destroyVisual(key)
 	if not v then return end
 	if v.effect then v.effect:Destroy() end
 	if v.box then v.box:Destroy() end
-	if v.billboard then v.billboard:Destroy() end
+	if v.nameLabel then v.nameLabel:Destroy() end
+	if v.subLabel then v.subLabel:Destroy() end
+	if v.tracerObj then v.tracerObj:Destroy() end
 	visuals[key] = nil
 end
 
 local function makeVisual(w)
-	local v = { text = w.text, sub = w.sub, hl = w.hl, label = w.label, target = w.target, part = w.part, style = highlightStyle }
-
-	if highlightStyle == "Box Mode" then
-		if w.hl or w.label then
-			v.box = createBox(w.target, w.part, w.color, {
-				stroke = w.hl,
-				top = w.label and w.text or nil,
-				sub = w.label and w.sub or nil,
-			})
-		end
-		return v
-	end
+	local v = {
+		text = w.text,
+		sub = w.sub,
+		wantHl = w.hl,
+		wantLabel = w.label,
+		wantTracer = w.tracer,
+		target = w.target,
+		part = w.part,
+		useHL = useHighlight,
+		useBoxMode = useBox,
+	}
 
 	if w.hl then
-		v.effect = createHighlight(w.target, w.color, 0.6)
+		if useBox then
+			v.box = newBox(w.target, w.color)
+		end
+		if useHighlight then
+			v.effect = createHighlight(w.target, w.color, 0.6)
+		end
 	end
 
 	if w.label then
-		local bb = Instance.new("BillboardGui")
-		bb.Size = UDim2.fromOffset(200, 34)
-		bb.StudsOffset = Vector3.new(0, 3, 0)
-		bb.AlwaysOnTop = true
-		bb.Adornee = w.part
-		bb.Parent = w.part
-
-		local layout = Instance.new("UIListLayout")
-		layout.SortOrder = Enum.SortOrder.LayoutOrder
-		layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-		layout.VerticalAlignment = Enum.VerticalAlignment.Bottom
-		layout.Parent = bb
-
-		local top = makeBoxLabel(bb, w.text, w.color, 12, Enum.Font.GothamBold,
-			Vector2.zero, UDim2.new(), Enum.TextXAlignment.Center)
-		top.LayoutOrder = 1
-
+		v.nameLabel = newLabel(w.target, { anchor = "top", color = w.color, text = w.text })
 		if w.sub then
-			local sub = makeBoxLabel(bb, w.sub, Color3.fromRGB(225, 225, 225), 10, Enum.Font.Gotham,
-				Vector2.zero, UDim2.new(), Enum.TextXAlignment.Center)
-			sub.LayoutOrder = 2
+			v.subLabel = newLabel(w.target, { anchor = "bottom", color = w.color, text = w.sub })
 		end
+	end
 
-		v.billboard = bb
+	if w.tracer then
+		v.tracerObj = newTracer(w.target, w.color)
 	end
 
 	return v
 end
 
 local function visualHealthy(v, w)
-	if not v or v.style ~= highlightStyle then return false end
-	if highlightStyle == "Box Mode" then
-		if w.hl or w.label then
-			return v.box ~= nil and v.box.alive
-		end
-		return true
+	if not v or v.useHL ~= useHighlight or v.useBoxMode ~= useBox then return false end
+
+	if w.hl then
+		if useBox and not (v.box and v.box.alive) then return false end
+		if useHighlight and not (v.effect and v.effect.Parent) then return false end
 	end
-	if w.hl and not (v.effect and v.effect.Parent) then return false end
-	if w.label and not (v.billboard and v.billboard.Parent) then return false end
+
+	if w.label then
+		if not (v.nameLabel and v.nameLabel.alive) then return false end
+		if w.sub and not (v.subLabel and v.subLabel.alive) then return false end
+	end
+
+	if w.tracer and not (v.tracerObj and v.tracerObj.alive) then
+		return false
+	end
+
 	return true
 end
 
@@ -2031,7 +2573,7 @@ local function trackInstance(inst)
 		if model.Parent and model.Parent:IsA("Folder") and model:FindFirstAncestor("Outpost") then
 			trackedOutpostBots[model] = true
 		end
-	elseif TRAP_NAMES[inst.Name] and (inst:IsA("Model") or inst:IsA("BasePart")) then
+	elseif Trap.isName(inst.Name) and (inst:IsA("Model") or inst:IsA("BasePart")) then
 		trackedTraps[inst] = true
 	end
 end
@@ -2044,8 +2586,53 @@ workspace.DescendantAdded:Connect(function(inst)
 	trackInstance(inst)
 end)
 
+task.spawn(function()
+	while true do
+		pcall(function()
+			local tagged = {}
+			local map = currentMap
+			if map and map.Parent then
+				for _, inst in ipairs(map:GetDescendants()) do
+					if inst:IsA("Model") and inst:FindFirstChildOfClass("Humanoid") and Roles.isInfectedNpc(inst) then
+						tagged[inst] = true
+					end
+				end
+			end
+			for model in pairs(Roles.infectedNpcs) do
+				if not tagged[model] then
+					Roles.infectedNpcs[model] = nil
+				end
+			end
+			for model in pairs(tagged) do
+				Roles.infectedNpcs[model] = true
+			end
+		end)
+		task.wait(1)
+	end
+end)
+
+-- Periodically reloads trap templates and tags any workspace object that
+-- matches a trap by name or template, so ESP and deletion can see it.
+Trap.lastBuild = -math.huge
+task.spawn(function()
+	while true do
+		if os.clock() - Trap.lastBuild > 30 then
+			Trap.lastBuild = os.clock()
+			pcall(Trap.rebuild)
+		end
+		pcall(function()
+			for _, inst in ipairs(workspace:GetDescendants()) do
+				if (inst:IsA("Model") or inst:IsA("BasePart")) and Trap.match(inst) then
+					trackedTraps[inst] = true
+				end
+			end
+		end)
+		task.wait(2)
+	end
+end)
+
 local function refreshVisuals()
-	if not (visPiggy or visAbility or visSurvivor or visFriendlyNpcs or visBots or visTraps or visTrapNames or visObjects or visNames) then
+	if not (visPiggy or visAbility or visSurvivor or visFriendlyNpcs or visBots or visTraps or visTrapNames or visTracers or visObjects or visNames) then
 		for key in pairs(visuals) do
 			destroyVisual(key)
 		end
@@ -2090,7 +2677,7 @@ local function refreshVisuals()
 					local part = findPart(model)
 					if part then
 						local isPiggyPlayer = isPlayerPiggy(plr)
-						if not isPiggyPlayer and visSurvivor then
+						if not isPiggyPlayer and visSurvivor and Roles.playerInRound(plr) and not Trap.inMainMenu(model) then
 							wanted[model] = {
 								part = part,
 								target = model,
@@ -2099,7 +2686,7 @@ local function refreshVisuals()
 								hl = true,
 								label = true,
 							}
-						elseif isPiggyPlayer and visPiggy then
+						elseif isPiggyPlayer and visPiggy and not Roles.isGhost(plr) then
 							wanted[model] = {
 								part = part,
 								target = model,
@@ -2136,8 +2723,28 @@ local function refreshVisuals()
 	end
 
 	if visPiggy then
+		for model in pairs(Roles.infectedNpcs) do
+			if not model.Parent then
+				Roles.infectedNpcs[model] = nil
+			elseif model ~= player.Character and not wanted[model] and not Trap.inMainMenu(model) then
+				local part = findPart(model)
+				if part then
+					wanted[model] = {
+						part = part,
+						target = model,
+						text = "Infected",
+						color = CATEGORY_COLORS.Piggy,
+						hl = true,
+						label = true,
+					}
+				end
+			end
+		end
+	end
+
+	if visPiggy then
 		for model, enemyVal in pairs(trackedEnemies) do
-			if not model.Parent or not enemyVal.Parent or not enemyVal:IsDescendantOf(model) then
+			if not model.Parent or not enemyVal.Parent or not enemyVal:IsDescendantOf(model) or Roles.hasGhost(model) then
 				trackedEnemies[model] = nil
 			elseif isFriendlyNpcModel(model) then
 				trackedEnemies[model] = nil
@@ -2162,7 +2769,7 @@ local function refreshVisuals()
 
 	if visFriendlyNpcs then
 		for model in pairs(trackedFriendlyNpcs) do
-			if not model.Parent or not isFriendlyNpcModel(model) then
+			if not model.Parent or not isFriendlyNpcModel(model) or Roles.infectedNpcs[model] then
 				trackedFriendlyNpcs[model] = nil
 			elseif model ~= player.Character and not wanted[model]
 				and model.Name ~= "MainMenuScreen" and not model:FindFirstAncestor("MainMenuScreen") then
@@ -2206,13 +2813,13 @@ local function refreshVisuals()
 		for inst in pairs(trackedTraps) do
 			if not inst.Parent then
 				trackedTraps[inst] = nil
-			elseif not (player.Character and inst:IsDescendantOf(player.Character)) then
+			elseif not (player.Character and inst:IsDescendantOf(player.Character)) and not Trap.inMainMenu(inst) then
 				local part = findPart(inst)
 				if part then
 					wanted[inst] = {
 						part = part,
 						target = inst,
-						text = inst.Name,
+						text = Trap.label(inst),
 						color = TRAP_COLOR,
 						hl = visTraps,
 						label = visTrapNames,
@@ -2258,9 +2865,11 @@ local function refreshVisuals()
 
 	for key, w in pairs(wanted) do
 		w.sub = subNameOf(w.target, w.text)
+		w.tracer = visTracers
 		local v = visuals[key]
-		local same = visualHealthy(v, w) and v.text == w.text and v.sub == w.sub and v.hl == w.hl
-			and v.label == w.label and v.target == w.target and v.part == w.part
+		local same = visualHealthy(v, w) and v.text == w.text and v.sub == w.sub
+			and v.wantHl == w.hl and v.wantLabel == w.label and v.wantTracer == w.tracer
+			and v.target == w.target and v.part == w.part
 		if not same then
 			destroyVisual(key)
 			visuals[key] = makeVisual(w)
@@ -2338,25 +2947,25 @@ end)
 
 
 
-VisualsTab:Toggle({
+SEC.esp_targets:Toggle({
 	Title = "Highlight Infected",
 	Value = false,
 	Callback = function(v) visPiggy = v end,
 })
 
-VisualsTab:Toggle({
+SEC.esp_targets:Toggle({
 	Title = "Highlight Bots",
 	Value = false,
 	Callback = function(v) visBots = v end,
 })
 
-VisualsTab:Toggle({
+SEC.esp_targets:Toggle({
 	Title = "Highlight Abilities",
 	Value = false,
 	Callback = function(v) visAbility = v end,
 })
 
-VisualsTab:Toggle({
+SEC.esp_targets:Toggle({
 	Title = "Highlight Survivors",
 	Value = false,
 	Callback = function(v)
@@ -2371,40 +2980,46 @@ VisualsTab:Toggle({
 	end,
 })
 
-VisualsTab:Toggle({
+SEC.esp_targets:Toggle({
 	Title = "Highlight Friendly NPCs",
 	Value = false,
 	Callback = function(v) visFriendlyNpcs = v end,
 })
 
-VisualsTab:Toggle({
+SEC.esp_targets:Toggle({
 	Title = "Highlight Traps",
 	Value = false,
 	Callback = function(v) visTraps = v end,
 })
 
-VisualsTab:Toggle({
+SEC.esp_targets:Toggle({
 	Title = "Show Trap Names",
 	Value = false,
 	Callback = function(v) visTrapNames = v end,
 })
 
+SEC.esp_style:Toggle({
+	Title = "Tracers",
+	Value = false,
+	Callback = function(v) visTracers = v end,
+})
 
 
-VisualsTab:Toggle({
-	Title = "Highlight Objects",
+
+SEC.esp_targets:Toggle({
+	Title = "Highlight Items",
 	Value = false,
 	Callback = function(v) visObjects = v end,
 })
 
-VisualsTab:Toggle({
-	Title = "Show Item Names",
+SEC.esp_targets:Toggle({
+	Title = "Item Names",
 	Value = false,
 	Callback = function(v) visNames = v end,
 })
 
-VisualsTab:Dropdown({
-	Title = "Object Filter",
+SEC.esp_targets:Dropdown({
+	Title = "Item Filter",
 	Values = { "All", "Keys", "Cards", "Ammo", "Other", ONE_TIME_USE, MULTI_USE },
 	Value = "All",
 	Callback = function(opt)
@@ -2413,22 +3028,39 @@ VisualsTab:Dropdown({
 	end,
 })
 
-VisualsTab:Dropdown({
-	Title = "Highlight Style",
-	Values = { "Highlight Mode", "Box Mode" },
-	Value = "Highlight Mode",
+SEC.esp_style:Dropdown({
+	Title = "Display",
+	Values = { "Both", "Highlight", "Box" },
+	Value = "Both",
 	Callback = function(opt)
-		local style = type(opt) == "table" and opt[1] or opt
-		if style ~= "Highlight Mode" and style ~= "Box Mode" then return end
-		if style == highlightStyle then return end
-		highlightStyle = style
+		local choice = type(opt) == "table" and opt[1] or opt
+		useHighlight = choice == "Both" or choice == "Highlight"
+		useBox = choice == "Both" or choice == "Box"
 		pcall(refreshVisuals)
+	end,
+})
+
+SEC.esp_style:Dropdown({
+	Title = "Box Style",
+	Values = { "Corner", "Full", "3D" },
+	Value = "Corner",
+	Callback = function(opt)
+		boxStyle = type(opt) == "table" and opt[1] or opt
+	end,
+})
+
+SEC.esp_style:Dropdown({
+	Title = "Tracer Origin",
+	Values = { "Bottom", "Top", "Mouse", "Center" },
+	Value = "Bottom",
+	Callback = function(opt)
+		tracerOrigin = type(opt) == "table" and opt[1] or opt
 	end,
 })
 
 
 
-VisualsTab:Toggle({
+SEC.esp_lighting:Toggle({
 	Title = "Remove Fog",
 	Value = false,
 	Callback = function(v)
@@ -2437,7 +3069,7 @@ VisualsTab:Toggle({
 	end,
 })
 
-VisualsTab:Toggle({
+SEC.esp_lighting:Toggle({
 	Title = "Fullbright",
 	Value = false,
 	Callback = function(v)
@@ -2446,7 +3078,7 @@ VisualsTab:Toggle({
 	end,
 })
 
-VisualsTab:Toggle({
+SEC.esp_lighting:Toggle({
 	Title = "Remove Shadows",
 	Value = false,
 	Callback = function(v)
@@ -2478,6 +3110,8 @@ local function getRoleStatus()
 	if roleOverride == "Force Piggy" then return "Piggy" end
 	if roleOverride == "Force Survivor" then return "Survivor" end
 
+	if Roles.isGhost(player) then return "Ghost" end
+	if not Roles.playerInRound(player) then return "Spectator" end
 	return isPlayerPiggy(player) and "Piggy" or "Survivor"
 end
 
@@ -2488,7 +3122,7 @@ end
 local function survivorModels()
 	local out = {}
 	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= player and not isPlayerPiggy(plr) then
+		if plr ~= player and not isPlayerPiggy(plr) and Roles.playerInRound(plr) then
 			local model = plr.Character
 			local hum = model and model:FindFirstChildOfClass("Humanoid")
 			local root = model and model:FindFirstChild("HumanoidRootPart")
@@ -2523,7 +3157,7 @@ local function holdsGun(model)
 	return false
 end
 
-local roleLabel = PiggyTab:Paragraph({ Title = "Role: checking..." })
+local roleLabel = SEC.piggy_role:Paragraph({ Title = "Role Status" })
 
 task.spawn(function()
 	while true do
@@ -2537,7 +3171,7 @@ end)
 
 
 
-PiggyTab:Dropdown({
+SEC.piggy_role:Dropdown({
 	Title = "Role Override",
 	Values = { "Auto Detect", "Force Piggy", "Force Survivor" },
 	Value = "Auto Detect",
@@ -2554,6 +3188,51 @@ local function touchKill(piggyRoot, targetPart)
 	return true
 end
 
+-- Nearest living, in-round survivor that wasn't just attempted.
+local function nearestSurvivor(myRoot)
+	local best, bestDist = nil, math.huge
+	for model, hum in pairs(survivorModels()) do
+		local root = model:FindFirstChild("HumanoidRootPart")
+		local cooled = not killCooldown[model] or os.clock() - killCooldown[model] > 3
+		if root and hum.Health > 0 and cooled then
+			local d = (root.Position - myRoot.Position).Magnitude
+			if d < bestDist then
+				best, bestDist = model, d
+			end
+		end
+	end
+	return best
+end
+
+-- Welds the Piggy to the target so the survivor can't run away, keeps
+-- touching until the survivor dies (or the timeout runs out), then removes
+-- the weld so the next survivor can be picked.
+local function killWithWeld(char, myRoot, targetModel)
+	local targetRoot = targetModel:FindFirstChild("HumanoidRootPart")
+	local targetHum = targetModel:FindFirstChildOfClass("Humanoid")
+	if not (targetRoot and targetHum) then return end
+
+	killCooldown[targetModel] = os.clock()
+	char:PivotTo(targetRoot.CFrame * CFrame.new(0, 0, -2))
+
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = myRoot
+	weld.Part1 = targetRoot
+	weld.Parent = myRoot
+
+	local startTime = os.clock()
+	while os.clock() - startTime < 3
+		and autoKillOn
+		and targetHum.Health > 0
+		and targetRoot.Parent
+		and myRoot.Parent do
+		touchKill(myRoot, targetRoot)
+		task.wait(0.2)
+	end
+
+	weld:Destroy()
+end
+
 local autoKillToggle
 task.spawn(function()
 	while true do
@@ -2562,39 +3241,26 @@ task.spawn(function()
 				autoKillOn = false
 				pcall(function() autoKillToggle:Set(false) end)
 				notify("Auto Kill", "Stopped: you are not detected as Piggy.", 5)
+			elseif typeof(firetouchinterest) ~= "function" then
+				autoKillOn = false
+				pcall(function() autoKillToggle:Set(false) end)
+				notify("Auto Kill", "Your executor does not support firetouchinterest.", 6)
 			else
 				local char, hum, myRoot = getCharacter()
 				if char and hum and hum.Health > 0 and myRoot then
-					if typeof(firetouchinterest) ~= "function" then
-						autoKillOn = false
-						pcall(function() autoKillToggle:Set(false) end)
-						notify("Auto Kill", "Your executor does not support firetouchinterest.", 6)
-					else
-						for model in pairs(survivorModels()) do
-							if not autoKillOn then break end
-							local targetRoot = model:FindFirstChild("HumanoidRootPart")
-							local targetHum = model:FindFirstChildOfClass("Humanoid")
-							if targetRoot and targetHum and targetHum.Health > 0
-								and (not killCooldown[model] or os.clock() - killCooldown[model] > 2) then
-								killCooldown[model] = os.clock()
-								char:PivotTo(CFrame.new(targetRoot.Position + Vector3.new(0, 3, 0)))
-								task.wait(0.15)
-								touchKill(myRoot, targetRoot)
-								task.wait(0.35)
-							end
-						end
+					local target = nearestSurvivor(myRoot)
+					if target then
+						killWithWeld(char, myRoot, target)
 					end
 				end
 			end
 		end
-		task.wait(0.5)
+		task.wait(0.2)
 	end
 end)
 
-
-
-autoKillToggle = PiggyTab:Toggle({
-	Title = "Auto Kill (teleport to survivors)",
+autoKillToggle = SEC.piggy_combat:Toggle({
+	Title = "Auto Kill Survivors",
 	Value = false,
 	Callback = function(v)
 		if v and not isPiggy() then
@@ -2607,8 +3273,8 @@ autoKillToggle = PiggyTab:Toggle({
 	end,
 })
 
-local DISTANCE_COLOR = Color3.fromRGB(235, 235, 235)
-
+-- Distance meter uses the same overlay label system as every other label,
+-- so it shares the Plex font, layout and stacking.
 local function clearDistanceTags()
 	for model, tag in pairs(distanceTags) do
 		tag:Destroy()
@@ -2624,20 +3290,17 @@ task.spawn(function()
 				local targets = survivorModels()
 
 				for model in pairs(targets) do
-					local root = model:FindFirstChild("HumanoidRootPart")
-					if root then
-						local tag = distanceTags[model]
-						if not tag or not tag.alive or tag.part ~= root then
-							if tag then tag:Destroy() end
-							tag = createBox(model, root, DISTANCE_COLOR, { side = "--" })
-							distanceTags[model] = tag
-						end
-						if myRoot then
-							local dist = (root.Position - myRoot.Position).Magnitude
-							tag:SetSide(string.format("%d studs", math.floor(dist + 0.5)))
-						else
-							tag:SetSide("--")
-						end
+					local tag = distanceTags[model]
+					if not tag or not tag.alive then
+						tag = newLabel(model, { anchor = "bottom", color = Color3.fromRGB(255, 255, 255), text = "--" })
+						distanceTags[model] = tag
+					end
+
+					local head = model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart")
+					if myRoot and head then
+						tag:SetText(string.format("%d studs", math.floor((head.Position - myRoot.Position).Magnitude + 0.5)))
+					else
+						tag:SetText("--")
 					end
 				end
 
@@ -2651,13 +3314,13 @@ task.spawn(function()
 		else
 			clearDistanceTags()
 		end
-		task.wait(0.15)
+		task.wait(0.3)
 	end
 end)
 
 
 
-PiggyTab:Toggle({
+SEC.piggy_awareness:Toggle({
 	Title = "Distance Meter",
 	Value = false,
 	Callback = function(v) distanceMeterOn = v end,
@@ -2668,12 +3331,11 @@ task.spawn(function()
 		local active = {}
 		if gunHighlightOn then
 			pcall(function()
-				local wantBox = highlightStyle == "Box Mode"
 				for model in pairs(survivorModels()) do
 					if holdsGun(model) then
 						active[model] = true
 						local h = gunHighlights[model]
-						if not h or not effectValid(h, model, wantBox) then
+						if not h or not effectValid(h, model) then
 							if h then
 								h:Destroy()
 								gunHighlights[model] = nil
@@ -2695,8 +3357,8 @@ task.spawn(function()
 	end
 end)
 
-PiggyTab:Toggle({
-	Title = "Highlight Gun Holders",
+SEC.piggy_awareness:Toggle({
+	Title = "Highlight Armed Survivors",
 	Value = false,
 	Callback = function(v)
 		gunHighlightOn = v
@@ -2764,8 +3426,8 @@ end)
 
 
 
-PiggyTab:Toggle({
-	Title = "Anti-Stun (shove from aiming guns)",
+SEC.piggy_combat:Toggle({
+	Title = "Anti-Stun",
 	Value = false,
 	Callback = function(v)
 		if v and not isPiggy() then
@@ -2775,7 +3437,7 @@ PiggyTab:Toggle({
 	end,
 })
 
-PiggyTab:Slider({
+SEC.piggy_combat:Slider({
 	Title = "Shove Distance",
 	Value = { Min = 4, Max = 20, Default = shoveDistance },
 	Step = 1,
@@ -2839,11 +3501,11 @@ local function trackExistsId(id)
 	return false
 end
 
-local nowPlaying = AudioTab:Paragraph({ Title = "Now playing: nothing" })
+local nowPlaying = SEC.music_player:Paragraph({ Title = "Now Playing" })
 
 local function playSelected()
 	if not selectedTrack then
-		notify("Audio", "Select a track first.")
+		notify("Music", "Select a track first.")
 		return
 	end
 	hubSound:Stop()
@@ -2861,8 +3523,8 @@ end
 
 
 
-local trackDropdown = AudioTab:Dropdown({
-	Title = "Track",
+local trackDropdown = SEC.music_player:Dropdown({
+	Title = "Song",
 	Values = trackNames(),
 	Value = trackNames()[1],
 	Callback = function(opt)
@@ -2871,17 +3533,17 @@ local trackDropdown = AudioTab:Dropdown({
 	end,
 })
 
-AudioTab:Button({
+SEC.music_player:Button({
 	Title = "Play",
 	Callback = playSelected,
 })
 
-AudioTab:Button({
+SEC.music_player:Button({
 	Title = "Stop",
 	Callback = stopAudio,
 })
 
-AudioTab:Toggle({
+SEC.music_player:Toggle({
 	Title = "Loop",
 	Value = false,
 	Callback = function(v)
@@ -2892,7 +3554,7 @@ AudioTab:Toggle({
 
 
 
-AudioTab:Slider({
+SEC.music_player:Slider({
 	Title = "Volume",
 	Value = { Min = 0, Max = 100, Default = audioVolume * 100 },
 	Step = 1,
@@ -2904,8 +3566,8 @@ AudioTab:Slider({
 
 
 
-AudioTab:Input({
-	Title = "Custom Track Name",
+SEC.music_custom:Input({
+	Title = "Custom Song Name",
 	Value = "",
 	Placeholder = "e.g. My Song",
 	Callback = function(text)
@@ -2913,8 +3575,8 @@ AudioTab:Input({
 	end,
 })
 
-AudioTab:Input({
-	Title = "Custom Track ID",
+SEC.music_custom:Input({
+	Title = "Custom Song ID",
 	Value = "",
 	Placeholder = "Numbers only",
 	Callback = function(text)
@@ -2922,16 +3584,16 @@ AudioTab:Input({
 	end,
 })
 
-AudioTab:Button({
-	Title = "Add Custom Track",
+SEC.music_custom:Button({
+	Title = "Add Song",
 	Callback = function()
 		local id = string.match(customId, "^%s*(%d+)%s*$")
 		if not id then
-			notify("Audio", "Enter a track ID made of numbers only.")
+			notify("Music", "Enter a track ID made of numbers only.")
 			return
 		end
 		if trackExistsId(id) then
-			notify("Audio", "That track ID is already in the list.")
+			notify("Music", "That track ID is already in the list.")
 			return
 		end
 
@@ -2950,17 +3612,22 @@ AudioTab:Button({
 
 		customName = ""
 		customId = ""
-		notify("Audio", "Added \"" .. name .. "\".")
+		notify("Music", "Added \"" .. name .. "\".")
 	end,
 })
 
 end
 
 do
-	local ItemsTab = TabRefs["Items"]
+	local ItemsTab = TabRefs["Survivor"]
+
+	SEC.surv_items:Paragraph({
+		Title = "Item Tools",
+		Desc = "Pick up, use and auto-use items on the map.",
+	})
 
 	local AUTO_SKIP_KEYWORDS = {
-		"ammo",
+		"ammo", "snowball", "snowboll",
 		"apple", "carrot", "carro", "grass",
 		"gun", "crossbow",
 	}
@@ -3581,7 +4248,7 @@ do
 			local seen = {}
 			for _, e in ipairs(collectItemEntries()) do
 				local text = string.lower(e.name .. " " .. e.rawName)
-				local isAmmo = hasGun and (e.category == "Ammo" or string.find(text, "ammo", 1, true) ~= nil)
+				local isAmmo = hasGun and (e.category == "Ammo" or isAmmoText(text))
 				local isCarrot = hasCrossbow and (string.find(text, "carrot", 1, true) ~= nil or string.find(text, "carro", 1, true) ~= nil)
 				if (isAmmo or isCarrot) and promptOf(e.root) then
 					seen[e.root] = true
@@ -3593,7 +4260,7 @@ do
 				if not seen[root] then
 					local name = itemLabel(root, info)
 					local text = string.lower(name .. " " .. root.Name)
-					local isAmmo = hasGun and (info.category == "Ammo" or string.find(text, "ammo", 1, true) ~= nil)
+					local isAmmo = hasGun and (info.category == "Ammo" or isAmmoText(text))
 					local isCarrot = hasCrossbow and (string.find(text, "carrot", 1, true) ~= nil or string.find(text, "carro", 1, true) ~= nil)
 					local part = getRootPart(root) or info.meshPart
 					if (isAmmo or isCarrot) and part and promptOf(root) then
@@ -3640,8 +4307,8 @@ do
 
 	
 
-	itemDropdown = ItemsTab:Dropdown({
-		Title = "Item",
+	itemDropdown = SEC.surv_items:Dropdown({
+		Title = "Selected Item",
 		Values = initialOptions,
 		Value = initialOptions[1],
 		Callback = function(opt)
@@ -3652,8 +4319,8 @@ do
 		end,
 	})
 
-	ItemsTab:Button({
-		Title = "Refresh Item List",
+	SEC.surv_items:Button({
+		Title = "Refresh Items",
 		Callback = function()
 			local count = I.refreshList(true)
 			notify("Items", "Found " .. count .. " item(s).")
@@ -3662,7 +4329,7 @@ do
 
 	
 
-	ItemsTab:Button({
+	SEC.surv_items:Button({
 		Title = "Pick Up Item",
 		Callback = function()
 			if busy then notify("Items", "Still working, please wait."); return end
@@ -3686,7 +4353,7 @@ do
 		end,
 	})
 
-	ItemsTab:Button({
+	SEC.surv_items:Button({
 		Title = "Collect Ammo",
 		Callback = function()
 			if busy then notify("Items", "Still working, please wait."); return end
@@ -3698,7 +4365,7 @@ do
 		end,
 	})
 
-	ItemsTab:Button({
+	SEC.surv_items:Button({
 		Title = "Use Item",
 		Callback = function()
 			if busy then notify("Items", "Still working, please wait."); return end
@@ -3722,8 +4389,8 @@ do
 
 	
 
-	autoUseToggle = ItemsTab:Toggle({
-		Title = "Auto Use All Items",
+	autoUseToggle = SEC.surv_items:Toggle({
+		Title = "Auto Use Items",
 		Value = false,
 		Callback = function(v)
 			if not v then
@@ -3794,21 +4461,57 @@ local InfoTab = TabRefs["Info"]
 
 
 
-InfoTab:Paragraph({
-	Title = "Thanks for using " .. HUB_NAME .. "!",
-	Desc = "Version: v" .. VERSION .. "\nStatus: Official Release (Fluent UI)\nControls: Press K to toggle the menu | Press P to toggle Fly\n\nShare feedback or bug reports in our Discord.",
+SEC.home_welcome:Paragraph({
+	Title = "Stillhaven v" .. VERSION,
+	Desc = "A utility hub for Piggy with automation, survivor and killer tools, ESP, movement, and interface options.\n\nMenu: K to show or hide\nFly: P to toggle (change it in Movement > Flight)\n\nThis is a work in progress. Some features may need updates after game changes.",
 })
 
-
-
-InfoTab:Paragraph({
-	Title = "Release v" .. VERSION,
-	Desc = "Full Piggy hub featuring Auto Farm, Item automation & Collect Ammo, Survivor tools, Piggy role & combat utilities, ESP & Lighting visuals (Infected, Survivors, Friendly NPCs, Outpost Bots, Abilities, Traps, Items) with Highlight or Box display, Movement, Audio player, and Misc QoL.",
+SEC.home_welcome:Paragraph({
+	Title = "What's New in " .. VERSION,
+	Desc = "Reorganized tabs with clearer names. Highlight and Box display are now one option with three choices. Auto Kill welds to a survivor until they're eliminated. Trap detection and infected NPC detection were improved. Ghost and Spectator roles were added.",
 })
 
+SEC.home_guide:Paragraph({
+	Title = "Automation",
+	Desc = "Menu Clicker: auto play and auto skip menus, choose the click method, and include hidden buttons.\nEscape: Auto Escape and Auto Escape (Limitless) take you to the open exit.\nTeleport: pick a target, set a destination, and teleport once or continuously.",
+})
 
+SEC.home_guide:Paragraph({
+	Title = "Survivor",
+	Desc = "Traps: auto-delete traps or delete them now, and list the trap templates the hub recognizes.\nItems: pick up, use, and collect items and ammo. Auto Use Items handles them automatically.\nInfected: auto-fling or fling infected NPCs now, and set the fling power.",
+})
 
-InfoTab:Button({
+SEC.home_guide:Paragraph({
+	Title = "Piggy",
+	Desc = "Role: override the detected role and see your current status (Piggy, Survivor, Ghost, or Spectator).\nCombat: Auto Kill Survivors, Anti-Stun, and shove distance.\nAwareness: distance meter and armed-survivor highlights.",
+})
+
+SEC.home_guide:Paragraph({
+	Title = "ESP",
+	Desc = "Targets: choose what to highlight (infected, survivors, bots, abilities, friendly NPCs, traps, and items) and whether to show names.\nStyle: Display (highlight, box, or both), Box Style, Tracers, and Tracer Origin.\nLighting: remove fog, fullbright, and remove shadows.",
+})
+
+SEC.home_guide:Paragraph({
+	Title = "Movement",
+	Desc = "Flight: fly, fly speed, boost, noclip, and the fly hotkey.\nCharacter: walk speed, jump power, and jumping.\nCamera: first-person view and field of view.",
+})
+
+SEC.home_guide:Paragraph({
+	Title = "Utilities",
+	Desc = "Map: Delete Kill Bricks removes kill bricks and green trigger parts.\nSession: Anti-AFK and Reset Character.",
+})
+
+SEC.home_guide:Paragraph({
+	Title = "Music",
+	Desc = "Player: choose a song, play, stop, loop, and set the volume.\nCustom Songs: add your own song by its ID.",
+})
+
+SEC.home_guide:Paragraph({
+	Title = "Appearance",
+	Desc = "Theme: window theme, and whether notifications show and how long they stay.\nOverlay: label font, label size, and box and tracer thickness.",
+})
+
+SEC.home_community:Button({
 	Title = "Copy Discord Invite",
 	Callback = function()
 		if typeof(setclipboard) == "function" then
@@ -3819,6 +4522,98 @@ InfoTab:Button({
 		end
 	end,
 })
+
+do
+
+local UITab = TabRefs["UI Settings"]
+
+local THEME_CHOICES = { "Dark", "Darker", "Light", "Aqua", "Amethyst", "Rose" }
+local FONT_CHOICES = { UI = 0, System = 1, Plex = 2, Monospace = 3 }
+
+SEC.look_theme:Paragraph({
+	Title = "Appearance",
+	Desc = "Changes apply right away. Overlay settings control boxes, tracers and every on-screen label.",
+})
+
+SEC.look_theme:Dropdown({
+	Title = "Window Theme",
+	Values = THEME_CHOICES,
+	Value = "Dark",
+	Callback = function(opt)
+		local theme = type(opt) == "table" and opt[1] or opt
+		local ok = pcall(function()
+			Fluent:SetTheme(theme)
+		end)
+		if not ok then
+			notify("Appearance", "That theme could not be applied on this executor.")
+		end
+	end,
+})
+
+SEC.look_theme:Toggle({
+	Title = "Show Notifications",
+	Value = true,
+	Callback = function(v)
+		uiSettings.NotifyEnabled = v
+	end,
+})
+
+SEC.look_theme:Slider({
+	Title = "Notification Duration",
+	Value = { Min = 1, Max = 10, Default = uiSettings.NotifyDuration },
+	Step = 1,
+	Callback = function(v)
+		uiSettings.NotifyDuration = v
+	end,
+})
+
+SEC.look_overlay:Paragraph({
+	Title = "Overlay",
+	Desc = "Boxes, tracers and on-screen labels.",
+})
+
+SEC.look_overlay:Dropdown({
+	Title = "Label Font",
+	Values = { "UI", "System", "Plex", "Monospace" },
+	Value = "Plex",
+	Callback = function(opt)
+		local name = type(opt) == "table" and opt[1] or opt
+		uiSettings.OverlayFont = FONT_CHOICES[name] or 2
+		applyOverlaySettings()
+	end,
+})
+
+SEC.look_overlay:Slider({
+	Title = "Label Text Size",
+	Value = { Min = 10, Max = 24, Default = uiSettings.OverlayTextSize },
+	Step = 1,
+	Callback = function(v)
+		uiSettings.OverlayTextSize = v
+		applyOverlaySettings()
+	end,
+})
+
+SEC.look_overlay:Slider({
+	Title = "Box Thickness",
+	Value = { Min = 1, Max = 5, Default = uiSettings.BoxThickness },
+	Step = 1,
+	Callback = function(v)
+		uiSettings.BoxThickness = v
+		applyOverlaySettings()
+	end,
+})
+
+SEC.look_overlay:Slider({
+	Title = "Tracer Thickness",
+	Value = { Min = 1, Max = 5, Default = uiSettings.TracerThickness },
+	Step = 1,
+	Callback = function(v)
+		uiSettings.TracerThickness = v
+		applyOverlaySettings()
+	end,
+})
+
+end
 
 notify(HUB_NAME, "v" .. VERSION .. " loaded successfully.")
 
